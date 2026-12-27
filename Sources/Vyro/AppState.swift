@@ -1,0 +1,479 @@
+import AppKit
+import Combine
+import VyroAmbientRenderer
+import VyroDesignSystem
+import VyroMediaLibrary
+import VyroMPVCore
+import VyroPersistence
+import VyroPermissions
+import Foundation
+import IOKit.pwr_mgt
+import MediaPlayer
+import Security
+
+public enum SidebarDestination: Hashable {
+    case home
+    case library(MediaCategory)
+    case files
+    case playlists
+    case network
+}
+
+@MainActor
+public final class AppState: ObservableObject {
+    public let database: VyroDatabase?
+    public let permissionManager: FolderPermissionManager
+    public let libraryService: MediaLibraryService
+    public let mpv: MPVEngine
+    public let ambientRenderer: AmbientMetalRenderer
+    public let glassSettings: GlassSettings
+    public let ambientSettings: AmbientSettings
+
+    @Published public var selectedDestination: SidebarDestination = .home
+    @Published public var searchQuery: String = ""
+    @Published public var sortOption: MediaSortOption = .titleAsc
+    @Published public var isPlayerPresented: Bool = false
+    @Published public var isPlayerFullscreen: Bool = false
+    @Published public var isFloatingMiniPlayer: Bool = false
+    @Published public var showOpenURLSheet: Bool = false
+    @Published public var recentStates: [PlaybackStateRecord] = []
+    @Published public var playlists: [PlaylistRecord] = []
+    @Published public var networkConnections: [NetworkConnectionRecord] = []
+    @Published public var currentBookmarks: [BookmarkRecord] = []
+    @Published public var activeMediaInfo: MediaInfoReport?
+    @Published public var activeQueue: [MediaItem] = []
+    @Published public var activeQueueIndex: Int = 0
+    @Published public var defaultPlaybackSpeed: Double = 1.0
+    @Published public var showRemainingTime: Bool = true
+    @Published public var preferredAudioLanguages: String = ""
+    @Published public var preferredSubtitleLanguages: String = "eng,en"
+
+    private var sleepAssertionID: IOPMAssertionID = 0
+    private var hasSleepAssertion = false
+    private var cancellables = Set<AnyCancellable>()
+
+    public init() {
+        let db = try? VyroDatabase()
+        self.database = db
+        let perms = FolderPermissionManager(store: db)
+        self.permissionManager = perms
+        self.libraryService = MediaLibraryService(permissionManager: perms)
+        self.mpv = MPVEngine()
+        self.ambientRenderer = AmbientMetalRenderer()
+        self.glassSettings = GlassSettings()
+        self.ambientSettings = AmbientSettings()
+
+        perms.onPermissionsChanged = { [weak self] in
+            Task { @MainActor in
+                self?.libraryService.rescan()
+                self?.reloadPersistenceLists()
+            }
+        }
+
+        wireMPVCallbacks()
+        wireMediaKeys()
+        reloadPersistenceLists()
+        libraryService.rescan()
+    }
+
+    private func wireMPVCallbacks() {
+        mpv.onFileLoaded = { [weak self] path in
+            guard let self else { return }
+            self.handleFileLoaded(path: path)
+        }
+        mpv.onProgressCheckpoint = { [weak self] in
+            self?.saveCurrentPlaybackState()
+        }
+        mpv.onEOF = { [weak self] in
+            self?.handleEOF()
+        }
+
+        mpv.$isPaused
+            .sink { [weak self] paused in
+                guard let self else { return }
+                if paused || self.mpv.isIdle {
+                    self.releaseSleepAssertion()
+                } else {
+                    self.acquireSleepAssertion()
+                }
+                self.updateNowPlaying()
+            }
+            .store(in: &cancellables)
+
+        mpv.$mediaTitle
+            .sink { [weak self] _ in self?.updateNowPlaying() }
+            .store(in: &cancellables)
+    }
+
+    private func handleFileLoaded(path: String) {
+        let saved = database?.loadPlaybackState(for: path)
+        let selection = mpv.trackSelector.selectTracks(
+            tracks: mpv.audioTracks + mpv.subtitleTracks,
+            path: path,
+            title: mpv.mediaTitle,
+            filename: URL(fileURLWithPath: path).lastPathComponent,
+            preferredAudioLanguages: preferredAudioLanguages.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) },
+            preferredSubtitleLanguages: preferredSubtitleLanguages.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) },
+            hasSavedState: saved != nil,
+            currentAudioID: saved?.aid,
+            currentSubtitleID: saved?.sid
+        )
+        if let aid = selection.audioTrackID, aid > 0 {
+            mpv.setAudioTrack(aid)
+        }
+        if let sid = selection.subtitleTrackID {
+            mpv.setSubtitleTrack(sid)
+        }
+        if let saved {
+            if saved.secondarySid > 0 { mpv.setSecondarySubtitleTrack(saved.secondarySid) }
+            if abs(saved.audioDelay) > 0.001 { mpv.setPropertyDouble("audio-delay", saved.audioDelay) }
+            if abs(saved.subDelay) > 0.001 { mpv.setPropertyDouble("sub-delay", saved.subDelay) }
+            mpv.setSpeed(saved.playbackSpeed)
+            if saved.lastPosition > 2.0 && !saved.hasBeenWatched {
+                mpv.seek(to: saved.lastPosition, exact: true)
+            }
+        } else {
+            mpv.setSpeed(defaultPlaybackSpeed)
+        }
+
+        currentBookmarks = database?.loadBookmarks(for: path) ?? []
+        updateNowPlaying()
+    }
+
+    private func handleEOF() {
+        saveCurrentPlaybackState(markWatchedIfComplete: true)
+        if mpv.repeatMode == .all, !activeQueue.isEmpty {
+            playNext()
+        }
+    }
+
+    public func reloadPersistenceLists() {
+        let allowedRoots = permissionManager.activeAllowedRoots
+        let rawRecents = database?.loadRecentPlaybackStates(limit: 40) ?? []
+        // Strictly hide any local recents outside currently allowed folders!
+        recentStates = rawRecents.filter { record in
+            if record.mediaPath.contains("://") { return true }
+            return permissionManager.hasAccess(to: URL(fileURLWithPath: record.mediaPath))
+                || PathAccessValidator.isPath(URL(fileURLWithPath: record.mediaPath), insideAllowedRoots: allowedRoots)
+        }
+        playlists = database?.loadPlaylists() ?? []
+        networkConnections = database?.loadNetworkConnections() ?? []
+    }
+
+    public func openMediaItem(_ item: MediaItem, queue: [MediaItem]? = nil) {
+        guard permissionManager.hasAccess(to: item.url) else {
+            permissionManager.requestPermissionPrompt(for: item.url.deletingLastPathComponent())
+            return
+        }
+        if let queue {
+            activeQueue = queue
+            activeQueueIndex = queue.firstIndex(of: item) ?? 0
+        } else {
+            activeQueue = [item]
+            activeQueueIndex = 0
+        }
+        let saved = database?.loadPlaybackState(for: item.path)
+        let resume = (saved?.hasBeenWatched == false) ? (saved?.lastPosition ?? 0) : 0
+        mpv.load(path: item.path, title: item.title, resumeAt: resume)
+        isPlayerPresented = true
+        NSDocumentController.shared.noteNewRecentDocumentURL(item.url)
+    }
+
+    public func openExternalFile(url: URL, grantSingleFile: Bool = true) {
+        if grantSingleFile && !permissionManager.hasAccess(to: url) {
+            permissionManager.grantTemporaryFileAccess(to: url)
+        }
+        let ext = url.pathExtension.lowercased()
+        if MediaItem.subtitleExtensions.contains(ext) {
+            mpv.loadExternalSubtitle(url: url)
+            return
+        }
+        let title = url.deletingPathExtension().lastPathComponent
+        mpv.load(path: url.path, title: title)
+        isPlayerPresented = true
+    }
+
+    public func openStreamURL(_ urlString: String) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        mpv.load(path: trimmed, title: URL(string: trimmed)?.lastPathComponent ?? trimmed)
+        isPlayerPresented = true
+    }
+
+    public func playNext() {
+        guard !activeQueue.isEmpty else { return }
+        activeQueueIndex = (activeQueueIndex + 1) % activeQueue.count
+        let next = activeQueue[activeQueueIndex]
+        mpv.load(path: next.path, title: next.title)
+    }
+
+    public func playPrevious() {
+        guard !activeQueue.isEmpty else { return }
+        activeQueueIndex = (activeQueueIndex - 1 + activeQueue.count) % activeQueue.count
+        let prev = activeQueue[activeQueueIndex]
+        mpv.load(path: prev.path, title: prev.title)
+    }
+
+    public func closePlayer() {
+        saveCurrentPlaybackState()
+        mpv.stop()
+        ambientRenderer.clear()
+        releaseSleepAssertion()
+        isPlayerPresented = false
+        isFloatingMiniPlayer = false
+        reloadPersistenceLists()
+    }
+
+    public func saveCurrentPlaybackState(markWatchedIfComplete: Bool = false) {
+        guard !mpv.currentPath.isEmpty else { return }
+        let dur = max(0, mpv.duration)
+        let pos = max(0, mpv.position)
+        let watched = markWatchedIfComplete || (dur > 30 && pos / dur >= 0.92)
+        let record = PlaybackStateRecord(
+            mediaPath: mpv.currentPath,
+            mediaTitle: mpv.mediaTitle.isEmpty ? URL(fileURLWithPath: mpv.currentPath).lastPathComponent : mpv.mediaTitle,
+            lastPosition: watched ? 0 : pos,
+            duration: dur,
+            playbackSpeed: mpv.speed,
+            videoZoom: mpv.videoFilters.zoom,
+            sid: mpv.selectedSubtitleID,
+            secondarySid: mpv.selectedSecondarySubtitleID,
+            subDelay: mpv.subtitleDelay,
+            subSpeed: 1.0,
+            aid: mpv.selectedAudioID,
+            audioDelay: mpv.audioDelay,
+            externalSubtitles: "",
+            hasBeenWatched: watched,
+            updatedAt: Date()
+        )
+        // Perform SQLite write off main thread, and update @Published UI state on main thread only when needed.
+        let db = self.database
+        let isPlaying = !self.isPlayerPresented
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            db?.savePlaybackState(record)
+            if isPlaying {
+                DispatchQueue.main.async { [weak self] in
+                    self?.reloadPersistenceLists()
+                }
+            }
+        }
+    }
+
+    public func addBookmark(label: String = "") {
+        guard !mpv.currentPath.isEmpty else { return }
+        let text = label.isEmpty ? "Bookmark @ \(MPVEngine.formatTime(mpv.position))" : label
+        let record = BookmarkRecord(
+            mediaPath: mpv.currentPath,
+            timestamp: mpv.position,
+            label: text
+        )
+        database?.saveBookmark(record)
+        currentBookmarks = database?.loadBookmarks(for: mpv.currentPath) ?? []
+        mpv.showOSD("Saved \(text)")
+    }
+
+    public func deleteBookmark(id: String) {
+        database?.deleteBookmark(id: id)
+        currentBookmarks = database?.loadBookmarks(for: mpv.currentPath) ?? []
+    }
+
+    public func toggleWatched(path: String, title: String, watched: Bool) {
+        var record = database?.loadPlaybackState(for: path) ?? PlaybackStateRecord(mediaPath: path, mediaTitle: title)
+        record.hasBeenWatched = watched
+        if watched { record.lastPosition = 0 }
+        record.updatedAt = Date()
+        database?.savePlaybackState(record)
+        reloadPersistenceLists()
+    }
+
+    public func removeFromRecents(path: String) {
+        database?.deletePlaybackState(for: path)
+        reloadPersistenceLists()
+    }
+
+    public func inspectCurrentMedia() {
+        guard !mpv.currentPath.isEmpty else { return }
+        let url = URL(fileURLWithPath: mpv.currentPath)
+        Task {
+            activeMediaInfo = await MediaInfoService.inspect(url: url)
+        }
+    }
+
+    public func createPlaylist(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        database?.savePlaylist(PlaylistRecord(name: trimmed))
+        reloadPersistenceLists()
+    }
+
+    public func deletePlaylist(id: String) {
+        database?.deletePlaylist(id: id)
+        reloadPersistenceLists()
+    }
+
+    public func importM3UPlaylist() {
+        let panel = NSOpenPanel()
+        panel.title = "Import M3U / M3U8 Playlist"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = []
+        guard panel.runModal() == .OK, let url = panel.url,
+              let content = try? String(contentsOf: url, encoding: .utf8) else { return }
+        let entries = M3UParser.parse(content)
+        let playlist = PlaylistRecord(
+            name: url.deletingPathExtension().lastPathComponent,
+            m3uSourceURL: url.path,
+            isM3U: true
+        )
+        database?.savePlaylist(playlist)
+        for (idx, entry) in entries.enumerated() {
+            database?.addPlaylistItem(
+                PlaylistItemRecord(
+                    playlistId: playlist.id,
+                    filePath: entry.location,
+                    fileName: entry.title,
+                    position: idx
+                )
+            )
+        }
+        reloadPersistenceLists()
+    }
+
+    // MARK: - Keychain helper for Network Passwords
+
+    public func saveNetworkConnection(_ conn: NetworkConnectionRecord, password: String) {
+        database?.saveNetworkConnection(conn)
+        if !password.isEmpty {
+            KeychainHelper.save(password: password, account: conn.id)
+        }
+        reloadPersistenceLists()
+    }
+
+    public func deleteNetworkConnection(id: String) {
+        database?.deleteNetworkConnection(id: id)
+        KeychainHelper.delete(account: id)
+        reloadPersistenceLists()
+    }
+
+    public func openNetworkConnection(_ conn: NetworkConnectionRecord) {
+        let password = KeychainHelper.read(account: conn.id) ?? ""
+        let creds: String
+        if conn.isAnonymous || conn.username.isEmpty {
+            creds = ""
+        } else {
+            let u = conn.username.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? conn.username
+            let p = password.addingPercentEncoding(withAllowedCharacters: .urlPasswordAllowed) ?? password
+            creds = password.isEmpty ? "\(u)@" : "\(u):\(p)@"
+        }
+        let scheme: String
+        switch conn.protocolType {
+        case .smb: scheme = "smb"
+        case .ftp: scheme = "ftp"
+        case .sftp: scheme = "sftp"
+        case .webdav: scheme = conn.useHTTPS ? "https" : "http"
+        }
+        let cleanPath = conn.path.hasPrefix("/") ? conn.path : "/\(conn.path)"
+        openStreamURL("\(scheme)://\(creds)\(conn.host):\(conn.port)\(cleanPath)")
+    }
+
+    // MARK: - Sleep Guard & Now Playing
+
+    private func acquireSleepAssertion() {
+        guard !hasSleepAssertion else { return }
+        let reason = "Vyro video playback" as CFString
+        if IOPMAssertionCreateWithName(
+            kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            reason,
+            &sleepAssertionID
+        ) == kIOReturnSuccess {
+            hasSleepAssertion = true
+        }
+    }
+
+    private func releaseSleepAssertion() {
+        guard hasSleepAssertion else { return }
+        IOPMAssertionRelease(sleepAssertionID)
+        hasSleepAssertion = false
+    }
+
+    private func wireMediaKeys() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.mpv.setPaused(false) }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.mpv.setPaused(true) }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.mpv.togglePlayPause() }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.playNext() }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.playPrevious() }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.mpv.seek(to: posEvent.positionTime) }
+            return .success
+        }
+    }
+
+    private func updateNowPlaying() {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: mpv.mediaTitle.isEmpty ? "Vyro" : mpv.mediaTitle,
+            MPMediaItemPropertyPlaybackDuration: mpv.duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: mpv.position,
+            MPNowPlayingInfoPropertyPlaybackRate: mpv.isPaused ? 0.0 : mpv.speed
+        ]
+        if mpv.isIdle { info = [:] }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+}
+
+private enum KeychainHelper {
+    private static let service = "com.vyro.player.network"
+
+    static func save(password: String, account: String) {
+        let data = Data(password.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func read(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func delete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}

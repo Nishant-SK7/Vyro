@@ -1,0 +1,21 @@
+# SwiftPM & build outputs
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.dmg
+*.app
+*.dSYM/
+*.dSYM
+
+# Xcode / macOS
+.DS_Store
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.moved-aside
+*.xcuserstate
+
+# Local scratch / logs
+*.log
+*.ips

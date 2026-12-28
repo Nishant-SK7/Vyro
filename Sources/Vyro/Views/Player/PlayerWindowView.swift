@@ -4,6 +4,50 @@ import VyroDesignSystem
 import VyroMPVCore
 import SwiftUI
 
+private final class RevealController {
+    var hideWorkItem: DispatchWorkItem?
+    var lastRevealTime: TimeInterval = 0
+}
+
+/// Intercepts the macOS titlebar green button while the player is active so clicking it uses
+/// Vyro's instant fullscreen instead of native Space fullscreen (which deadlocks WindowGroup +
+/// CAOpenGLLayer on exit in macOS 27). Restores original target/action when returning Home.
+@MainActor
+private final class ZoomButtonInterceptor: NSObject {
+    private weak var button: NSButton?
+    private weak var originalTarget: AnyObject?
+    private var originalAction: Selector?
+    private var onClick: (() -> Void)?
+
+    func attach(to window: NSWindow, onClick: @escaping () -> Void) {
+        self.onClick = onClick
+        guard let zoom = window.standardWindowButton(.zoomButton) else { return }
+        if button !== zoom {
+            detach()
+            button = zoom
+            originalTarget = zoom.target
+            originalAction = zoom.action
+        }
+        zoom.target = self
+        zoom.action = #selector(handleClick(_:))
+    }
+
+    func detach() {
+        if let button {
+            button.target = originalTarget
+            button.action = originalAction
+        }
+        button = nil
+        originalTarget = nil
+        originalAction = nil
+        onClick = nil
+    }
+
+    @objc private func handleClick(_ sender: Any?) {
+        onClick?()
+    }
+}
+
 struct PlayerWindowView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var mpv: MPVEngine
@@ -12,84 +56,222 @@ struct PlayerWindowView: View {
 
     @State private var showControls = true
     @State private var showInspector = false
-    @State private var hideWorkItem: DispatchWorkItem?
+    @State private var revealController = RevealController()
+    @State private var zoomInterceptor = ZoomButtonInterceptor()
+    @State private var frameAnimator = WindowFrameAnimator()
+    @State private var ambientRefreshToken: Int = 0
     @State private var isFullscreen = false
+    @State private var isAnimatingFullscreen = false
     @State private var savedWindowedFrame: NSRect?
+    @State private var preFillFrame: NSRect?
     @State private var keyMonitor: Any?
     @State private var mouseMonitor: Any?
-    @State private var lastRevealTime: TimeInterval = 0
-    @State private var oscOffset: CGSize = .zero
     @State private var didFitCurrentVideo = false
-    @GestureState private var oscDragDelta: CGSize = .zero
+
+    private static let titleBarHeight: CGFloat = 36
+
+    private var displayFilename: String {
+        if !mpv.currentPath.isEmpty && !mpv.currentPath.contains("://") {
+            return URL(fileURLWithPath: mpv.currentPath).lastPathComponent
+        }
+        return mpv.mediaTitle.isEmpty ? "Vyro" : mpv.mediaTitle
+    }
 
     var body: some View {
-        ZStack {
-            // 3. Top header bar (back button, title, ambient quick indicator)
-            if showControls {
-                VStack {
-                    HStack(spacing: 12) {
-                        Button {
-                            appState.closePlayer()
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "chevron.left")
-                                Text("Home")
+        VStack(spacing: 0) {
+            if !isFullscreen {
+                windowedTitleBar
+            }
+
+            videoPlayerArea
+        }
+        .background(Color.black)
+        .ignoresSafeArea(.container, edges: .top)
+        .animation(glassSettings.animation(VyroTheme.standardSpring), value: showControls)
+        .animation(glassSettings.animation(VyroTheme.snappySpring), value: showInspector)
+        .animation(glassSettings.animation(VyroTheme.gentleFade), value: mpv.osdMessage)
+        .onAppear {
+            configureWindowForInstantFullscreen()
+            syncFullscreenState()
+            revealControls()
+            installKeyboardMonitor()
+            installMouseMonitor()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
+            if let w = note.object as? NSWindow {
+                NSLog("Vyro/FS: detected native macOS didEnterFullScreen frame=%@", NSStringFromRect(w.frame))
+            }
+            isFullscreen = true
+            appState.isPlayerFullscreen = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
+            if let w = note.object as? NSWindow {
+                NSLog("Vyro/FS: detected native macOS didExitFullScreen frame=%@", NSStringFromRect(w.frame))
+            }
+            isFullscreen = false
+            appState.isPlayerFullscreen = false
+            revealControls()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if isFullscreen {
+                NSApp.presentationOptions = []
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if isFullscreen {
+                NSApp.presentationOptions = [.autoHideMenuBar, .autoHideDock]
+            }
+        }
+        .onChange(of: mpv.videoHeight) { _, newHeight in
+            if newHeight > 0 && mpv.videoWidth > 0 && !isFullscreen && !didFitCurrentVideo {
+                didFitCurrentVideo = true
+                DispatchQueue.main.async {
+                    fitWindowToVideoAspectOnce()
+                }
+            }
+        }
+        .onChange(of: mpv.videoWidth) { _, newWidth in
+            if newWidth > 0 && mpv.videoHeight > 0 && !isFullscreen && !didFitCurrentVideo {
+                didFitCurrentVideo = true
+                DispatchQueue.main.async {
+                    fitWindowToVideoAspectOnce()
+                }
+            }
+        }
+        .onChange(of: mpv.currentPath) { _, _ in
+            didFitCurrentVideo = false
+            savedWindowedFrame = nil
+            showInspector = false
+        }
+        .onDisappear {
+            frameAnimator.cancel()
+            isAnimatingFullscreen = false
+            appState.ambientRenderer.isAnimatingResize = false
+            if isFullscreen {
+                exitInstantFullscreen(restoreWindowFrame: true, animated: false)
+            }
+            zoomInterceptor.detach()
+            if let window = playerWindow() {
+                window.collectionBehavior.remove(.fullScreenNone)
+                setTrafficLights(hidden: false, on: window)
+            }
+            NSApp.presentationOptions = []
+            removeKeyboardMonitor()
+            removeMouseMonitor()
+            revealController.hideWorkItem?.cancel()
+            NSCursor.unhide()
+        }
+    }
+
+
+
+    private var windowedTitleBar: some View {
+        HStack(spacing: 10) {
+            Text(displayFilename)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.88))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .layoutPriority(-1)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 78)
+        .padding(.trailing, 14)
+        .frame(height: Self.titleBarHeight)
+        .frame(maxWidth: .infinity)
+        .background {
+            ZStack {
+                Color(red: 0.16, green: 0.16, blue: 0.17)
+                TitleBarDragArea(onDoubleClick: toggleWindowedFill)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
+        }
+    }
+
+    private var videoPlayerArea: some View {
+        GeometryReader { geo in
+            let isCompact = geo.size.width < 620
+            let notchInset: CGFloat = isFullscreen ? (playerWindow()?.screen?.safeAreaInsets.top ?? 0) : 0
+            ZStack {
+                // Floating top overlay controls on the video (filename only in fullscreen; windowed shows it in the titlebar)
+                if showControls {
+                    VStack {
+                        HStack(spacing: isCompact ? 8 : 12) {
+                            Button {
+                                appState.closePlayer()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "chevron.left")
+                                    if !isCompact {
+                                        Text("Home")
+                                    }
+                                }
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, isCompact ? 10 : 12)
+                                .padding(.vertical, 7)
+                                .contentShape(Rectangle())
+                                .vyroGlass(glassSettings, cornerRadius: 16, tintOpacity: 0.35)
                             }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .contentShape(Rectangle())
-                            .vyroGlass(glassSettings, cornerRadius: 16, tintOpacity: 0.35)
-                        }
-                        .buttonStyle(.plain)
+                            .buttonStyle(.plain)
+                            .fixedSize()
 
-                        Text(mpv.mediaTitle)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .shadow(color: .black.opacity(0.65), radius: 6)
+                            if isFullscreen {
+                                Text(displayFilename)
+                                    .font(.system(size: isCompact ? 12.5 : 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .layoutPriority(-1)
+                                    .shadow(color: .black.opacity(0.65), radius: 6)
+                            }
 
-                        Spacer()
+                            Spacer(minLength: 4)
 
-                        // Quick Ambient Mode pill switcher
-                        Menu {
-                            ForEach(AmbientMode.allCases) { mode in
-                                Button {
-                                    ambientSettings.useCustom = false
-                                    ambientSettings.mode = mode
-                                } label: {
-                                    HStack {
-                                        Text(mode.rawValue)
-                                        if ambientSettings.mode == mode {
-                                            Image(systemName: "checkmark")
+                            Menu {
+                                ForEach(AmbientMode.allCases) { mode in
+                                    Button {
+                                        ambientSettings.useCustom = false
+                                        ambientSettings.mode = mode
+                                    } label: {
+                                        HStack {
+                                            Text(mode.rawValue)
+                                            if ambientSettings.mode == mode {
+                                                Image(systemName: "checkmark")
+                                            }
                                         }
                                     }
                                 }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "sparkles")
+                                    if !isCompact {
+                                        Text(ambientSettings.mode.rawValue)
+                                    }
+                                }
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(ambientSettings.mode == .off ? .white.opacity(0.8) : VyroTheme.accent)
                             }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "sparkles")
-                                Text(ambientSettings.mode.rawValue)
-                            }
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(ambientSettings.mode == .off ? .white.opacity(0.75) : VyroTheme.accent)
-                            .padding(.horizontal, 12)
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.visible)
+                            .fixedSize()
+                            .padding(.horizontal, isCompact ? 10 : 12)
                             .padding(.vertical, 7)
                             .contentShape(Rectangle())
                             .vyroGlass(glassSettings, cornerRadius: 16, tintOpacity: 0.35)
                         }
-                        .menuStyle(.borderlessButton)
-                        .fixedSize()
-                    }
-                    .padding(.horizontal, 24)
-                    .padding(.top, 20)
+                        .padding(.horizontal, isCompact ? 12 : 24)
+                        .padding(.top, isFullscreen ? max(20, notchInset + 8) : 14)
 
-                    Spacer()
+                        Spacer()
+                    }
+                    .frame(width: geo.size.width)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(10)
                 }
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .zIndex(10)
-            }
 
             // 4. Center OSD toast (Speed, Delay, Snapshot, Bookmark, Loop)
             if let message = mpv.osdMessage {
@@ -144,10 +326,17 @@ struct PlayerWindowView: View {
                 VStack {
                     Spacer()
                     HStack {
-                        Spacer()
-                        PlayerInspectorPopover()
-                            .padding(.trailing, 28)
-                            .padding(.bottom, 126)
+                        if !isCompact {
+                            Spacer()
+                        }
+                        DraggableInspectorHost(
+                            glassSettings: glassSettings,
+                            resetKey: mpv.currentPath,
+                            maxScrollHeight: max(180, min(330, geo.size.height - (isCompact ? 310 : 285)))
+                        )
+                        .padding(.horizontal, isCompact ? 10 : 0)
+                        .padding(.trailing, isCompact ? 0 : 28)
+                        .padding(.bottom, isCompact ? 162 : 138)
                     }
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
@@ -158,32 +347,23 @@ struct PlayerWindowView: View {
             if showControls {
                 VStack {
                     Spacer()
-                    FloatingOSCView(
+                    DraggableOSCHost(
                         showInspector: $showInspector,
                         isFullscreen: isFullscreen,
+                        availableWidth: geo.size.width,
+                        resetKey: mpv.currentPath,
                         onToggleFullscreen: toggleFullscreen,
                         onToggleMiniPlayer: toggleMiniPlayer
                     )
-                    .offset(
-                        x: oscOffset.width + oscDragDelta.width,
-                        y: oscOffset.height + oscDragDelta.height
-                    )
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 10)
-                            .updating($oscDragDelta) { value, state, _ in
-                                state = value.translation
-                            }
-                            .onEnded { value in
-                                oscOffset.width += value.translation.width
-                                oscOffset.height += value.translation.height
-                            }
-                    )
-                    .padding(.horizontal, 28)
-                    .padding(.bottom, 26)
+                    .padding(.horizontal, isCompact ? 10 : 28)
+                    .padding(.bottom, isCompact ? 14 : 26)
                 }
+                .frame(width: geo.size.width)
                 .zIndex(25)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .background {
             // Place GPU video & Ambient Metal backdrop strictly behind all SwiftUI controls
@@ -194,7 +374,8 @@ struct PlayerWindowView: View {
                 AmbientBackdropView(
                     renderer: appState.ambientRenderer,
                     parameters: ambientSettings.effectiveParameters,
-                    isEnabled: ambientSettings.isActive(isFullscreen: isFullscreen)
+                    isEnabled: ambientSettings.isActive(isFullscreen: isFullscreen),
+                    isAnimatingResize: isAnimatingFullscreen
                 )
                 .allowsHitTesting(false)
 
@@ -202,6 +383,9 @@ struct PlayerWindowView: View {
                     engine: mpv,
                     ambientRenderer: appState.ambientRenderer,
                     isTransitioningFullScreen: false,
+                    isAnimatingFrame: isAnimatingFullscreen,
+                    isAmbientEnabled: ambientSettings.isActive(isFullscreen: isFullscreen),
+                    refreshToken: ambientRefreshToken,
                     onDropURL: { url in
                         appState.openExternalFile(url: url, grantSingleFile: true)
                     },
@@ -213,68 +397,7 @@ struct PlayerWindowView: View {
                     }
                 )
             }
-            .ignoresSafeArea()
-        }
-        .animation(glassSettings.animation(VyroTheme.standardSpring), value: showControls)
-        .animation(glassSettings.animation(VyroTheme.snappySpring), value: showInspector)
-        .animation(glassSettings.animation(VyroTheme.gentleFade), value: mpv.osdMessage)
-        .onAppear {
-            configureWindowForInstantFullscreen()
-            syncFullscreenState()
-            revealControls()
-            installKeyboardMonitor()
-            installMouseMonitor()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
-            if let w = note.object as? NSWindow {
-                NSLog("Vyro/FS: detected native macOS didEnterFullScreen frame=%@", NSStringFromRect(w.frame))
-            }
-            isFullscreen = true
-            appState.isPlayerFullscreen = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { note in
-            if let w = note.object as? NSWindow {
-                NSLog("Vyro/FS: detected native macOS didExitFullScreen frame=%@", NSStringFromRect(w.frame))
-            }
-            isFullscreen = false
-            appState.isPlayerFullscreen = false
-            revealControls()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            if isFullscreen {
-                NSApp.presentationOptions = []
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if isFullscreen {
-                NSApp.presentationOptions = [.autoHideMenuBar, .autoHideDock]
-            }
-        }
-        .onChange(of: mpv.videoHeight) { _, newHeight in
-            // Fit window ONCE per video load when windowed — never lock contentAspectRatio.
-            if newHeight > 0 && !isFullscreen && !didFitCurrentVideo {
-                didFitCurrentVideo = true
-                DispatchQueue.main.async {
-                    fitWindowToVideoAspectOnce()
-                }
-            }
-        }
-        .onChange(of: mpv.currentPath) { _, _ in
-            didFitCurrentVideo = false
-        }
-        .onDisappear {
-            if isFullscreen {
-                exitInstantFullscreen(restoreWindowFrame: true)
-            }
-            if let window = playerWindow() {
-                window.collectionBehavior.remove(.fullScreenNone)
-                setTrafficLights(hidden: false, on: window)
-            }
-            NSApp.presentationOptions = []
-            removeKeyboardMonitor()
-            removeMouseMonitor()
-            hideWorkItem?.cancel()
-            NSCursor.unhide()
+            .ignoresSafeArea(.container, edges: isFullscreen ? .all : [.bottom, .horizontal])
         }
     }
 
@@ -286,8 +409,12 @@ struct PlayerWindowView: View {
                responder is NSTextView || responder is NSTextField {
                 return event
             }
-            // Let Cmd-modified shortcuts flow to menu commands (except Cmd+Left/Right seek).
+            // Let Cmd-modified shortcuts flow to menu commands (except Cmd+Left/Right seek and Ctrl+Cmd+F fullscreen).
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if flags == [.command, .control] && event.keyCode == 3 { // Ctrl+Cmd+F
+                toggleFullscreen()
+                return nil
+            }
             if flags.contains(.command) && event.keyCode != 123 && event.keyCode != 124 {
                 return event
             }
@@ -323,7 +450,10 @@ struct PlayerWindowView: View {
                         showInspector = false
                     }
                     return nil
-                } else if isFullscreen || (playerWindow()?.styleMask.contains(.fullScreen) == true) {
+                } else if isFullscreen || {
+                    guard let w = playerWindow() else { return false }
+                    return w.styleMask.contains(.fullScreen) || isWindowFillingScreen(w)
+                }() {
                     toggleFullscreen()
                     return nil
                 }
@@ -399,16 +529,20 @@ struct PlayerWindowView: View {
     }
 
     private func revealControls() {
-        let now = Date.timeIntervalSinceReferenceDate
-        if showControls && (now - lastRevealTime) < 0.15 {
+        // Never mutate SwiftUI state or recreate timers while dragging/interacting with Settings.
+        if showControls && showInspector {
             return
         }
-        lastRevealTime = now
+        let now = Date.timeIntervalSinceReferenceDate
+        if showControls && (now - revealController.lastRevealTime) < 0.15 {
+            return
+        }
+        revealController.lastRevealTime = now
         if !showControls {
             showControls = true
         }
         NSCursor.unhide()
-        hideWorkItem?.cancel()
+        revealController.hideWorkItem?.cancel()
         guard !showInspector else { return }
         let work = DispatchWorkItem {
             if !mpv.isPaused && !showInspector {
@@ -416,7 +550,7 @@ struct PlayerWindowView: View {
                 NSCursor.setHiddenUntilMouseMoves(true)
             }
         }
-        hideWorkItem = work
+        revealController.hideWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + glassSettings.autoHideDelay, execute: work)
     }
 
@@ -429,6 +563,9 @@ struct PlayerWindowView: View {
             window.acceptsMouseMovedEvents = true
             window.collectionBehavior.remove(.fullScreenPrimary)
             window.collectionBehavior.insert(.fullScreenNone)
+            self.zoomInterceptor.attach(to: window) {
+                self.toggleFullscreen()
+            }
             window.makeFirstResponder(nil)
             NSLog("Vyro/FS: configured window behavior=%lu style=%lu",
                   window.collectionBehavior.rawValue,
@@ -449,13 +586,28 @@ struct PlayerWindowView: View {
         window.standardWindowButton(.zoomButton)?.isHidden = hidden
     }
 
+    private func isWindowFillingScreen(_ window: NSWindow) -> Bool {
+        guard let screen = window.screen ?? NSScreen.main else { return false }
+        let fw = window.frame.width
+        let fh = window.frame.height
+        let sw = screen.frame.width
+        let sh = screen.frame.height
+        let vsh = screen.visibleFrame.height
+        return fw >= sw - 8 && (fh >= sh - 8 || fh >= vsh - 8)
+    }
+
     private func toggleFullscreen() {
         let w = playerWindow()
         let inNativeFS = w?.styleMask.contains(.fullScreen) ?? false
-        NSLog("Vyro/FS: toggleFullscreen isFullscreen=%d inNativeFS=%d window=%@",
+        let fillsScreen = w.map { isWindowFillingScreen($0) } ?? false
+        let effectivelyFS = isFullscreen || appState.isPlayerFullscreen || inNativeFS || fillsScreen
+        NSLog("Vyro/FS: toggleFullscreen isFullscreen=%d appFS=%d inNativeFS=%d fills=%d window=%@ screen=%@",
               isFullscreen ? 1 : 0,
+              appState.isPlayerFullscreen ? 1 : 0,
               inNativeFS ? 1 : 0,
-              w.map { NSStringFromRect($0.frame) } ?? "nil")
+              fillsScreen ? 1 : 0,
+              w.map { NSStringFromRect($0.frame) } ?? "nil",
+              w?.screen.map { NSStringFromRect($0.frame) } ?? "nil")
 
         if let w, inNativeFS {
             // Safety escape hatch if window somehow entered native macOS fullscreen.
@@ -463,7 +615,7 @@ struct PlayerWindowView: View {
             return
         }
 
-        if isFullscreen {
+        if effectivelyFS {
             exitInstantFullscreen(restoreWindowFrame: true)
         } else {
             enterInstantFullscreen()
@@ -478,65 +630,133 @@ struct PlayerWindowView: View {
         }
 
         // Only save a genuinely windowed frame (never overwrite with fullscreen size).
-        if window.frame.width < screen.frame.width - 10 || window.frame.height < screen.frame.height - 10 {
+        if !isWindowFillingScreen(window) {
             savedWindowedFrame = window.frame
         }
+        let targetFrame = screen.frame
+
         window.collectionBehavior.remove(.fullScreenPrimary)
         window.collectionBehavior.insert(.fullScreenNone)
         setTrafficLights(hidden: true, on: window)
-        NSApp.presentationOptions = [.autoHideMenuBar, .autoHideDock]
 
-        let targetFrame = screen.frame
-        window.setFrame(targetFrame, display: true, animate: false)
-        window.makeKeyAndOrderFront(nil)
+        // Pause redundant Ambient Metal & GL PBO readbacks while morphing so every vsync is pure glide.
+        isAnimatingFullscreen = true
+        appState.ambientRenderer.isAnimatingResize = true
 
+        // Commit state cleanly without SwiftUI animating layout constraints mid-window-resize.
         isFullscreen = true
         appState.isPlayerFullscreen = true
-        NSLog("Vyro/FS: entered instant fullscreen frame=%@ (saved=%@)",
-              NSStringFromRect(window.frame),
-              savedWindowedFrame.map { NSStringFromRect($0) } ?? "nil")
-        revealControls()
+        NSApp.presentationOptions = [.autoHideMenuBar, .autoHideDock]
+
+        frameAnimator.animate(window: window, to: targetFrame, duration: 0.30) {
+            self.isAnimatingFullscreen = false
+            self.appState.ambientRenderer.isAnimatingResize = false
+            if !window.isVisible || !window.isKeyWindow {
+                window.makeKeyAndOrderFront(nil)
+            }
+            self.ambientRefreshToken &+= 1
+            self.revealControls()
+            NSLog("Vyro/FS: entered animated fullscreen frame=%@ (saved=%@)",
+                  NSStringFromRect(window.frame),
+                  self.savedWindowedFrame.map { NSStringFromRect($0) } ?? "nil")
+        }
     }
 
-    private func exitInstantFullscreen(restoreWindowFrame: Bool) {
-        NSLog("Vyro/FS: exitInstantFullscreen restore=%d", restoreWindowFrame ? 1 : 0)
+    private func exitInstantFullscreen(restoreWindowFrame: Bool, animated: Bool = true) {
         guard let window = playerWindow() else {
+            frameAnimator.cancel()
+            isAnimatingFullscreen = false
+            appState.ambientRenderer.isAnimatingResize = false
             isFullscreen = false
             appState.isPlayerFullscreen = false
             NSApp.presentationOptions = []
             return
         }
 
-        NSApp.presentationOptions = []
-        setTrafficLights(hidden: false, on: window)
+        isAnimatingFullscreen = animated
+        appState.ambientRenderer.isAnimatingResize = animated
         isFullscreen = false
         appState.isPlayerFullscreen = false
 
-        if restoreWindowFrame {
-            restoreWindowedFrameOrFit()
+        let finish = {
+            self.isAnimatingFullscreen = false
+            self.appState.ambientRenderer.isAnimatingResize = false
+            NSApp.presentationOptions = []
+            self.setTrafficLights(hidden: false, on: window)
+            if !window.isVisible || !window.isKeyWindow {
+                window.makeKeyAndOrderFront(nil)
+            }
+            self.ambientRefreshToken &+= 1
+            self.revealControls()
+            NSLog("Vyro/FS: exited animated fullscreen frame=%@", NSStringFromRect(window.frame))
         }
-        window.makeKeyAndOrderFront(nil)
-        NSLog("Vyro/FS: exited instant fullscreen frame=%@", NSStringFromRect(window.frame))
-        revealControls()
+
+        if restoreWindowFrame, let target = preferredWindowedFrame(for: window) {
+            if animated {
+                frameAnimator.animate(window: window, to: target, duration: 0.28, onComplete: finish)
+            } else {
+                frameAnimator.cancel()
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                window.setFrame(target, display: true, animate: false)
+                CATransaction.commit()
+                finish()
+            }
+        } else {
+            frameAnimator.cancel()
+            finish()
+        }
+    }
+
+    private func preferredWindowedFrame(for window: NSWindow) -> NSRect? {
+        guard let screen = window.screen ?? NSScreen.main else { return nil }
+        if let saved = savedWindowedFrame,
+           saved.width > 300,
+           saved.height > 200,
+           (saved.width < screen.frame.width - 10 || saved.height < screen.frame.height - 10),
+           NSScreen.screens.contains(where: { $0.frame.intersects(saved) }) {
+            let targetAspect = CGFloat(mpv.videoAspect > 0.2 ? mpv.videoAspect : (mpv.videoHeight > 0 ? Double(mpv.videoWidth) / Double(mpv.videoHeight) : 0))
+            let contentSize = window.contentRect(forFrameRect: saved).size
+            let videoH = max(1, contentSize.height - Self.titleBarHeight)
+            let savedAspect = contentSize.width / videoH
+            if targetAspect <= 0 || abs(savedAspect - targetAspect) / targetAspect < 0.04 {
+                return saved
+            }
+        }
+        return computeVideoAspectWindowFrame(for: window)
     }
 
     private func restoreWindowedFrameOrFit() {
         guard !isFullscreen, let window = playerWindow(),
-              let screen = window.screen ?? NSScreen.main else { return }
+              let target = preferredWindowedFrame(for: window) else { return }
+        window.setFrame(target, display: true, animate: false)
+    }
 
-        if let saved = savedWindowedFrame,
-           saved.width > 300,
-           saved.height > 200,
-           (saved.width < screen.frame.width - 10 || saved.height < screen.frame.height - 10) {
-            let targetAspect = CGFloat(mpv.videoAspect > 0.2 ? mpv.videoAspect : (mpv.videoHeight > 0 ? Double(mpv.videoWidth) / Double(mpv.videoHeight) : 0))
-            let contentSize = window.contentRect(forFrameRect: saved).size
-            let savedAspect = contentSize.height > 0 ? contentSize.width / contentSize.height : 0
-            if targetAspect <= 0 || abs(savedAspect - targetAspect) / targetAspect < 0.04 {
-                window.setFrame(saved, display: true, animate: false)
-                return
+    private func toggleWindowedFill() {
+        guard !isFullscreen,
+              let window = playerWindow(),
+              let screen = window.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let isFilled = window.frame.width >= visible.width - 8 &&
+                       window.frame.height >= visible.height - 8
+        let target: NSRect
+        if isFilled, let saved = preFillFrame,
+           NSScreen.screens.contains(where: { $0.frame.intersects(saved) }) {
+            preFillFrame = nil
+            target = saved
+        } else {
+            if !isFilled {
+                preFillFrame = window.frame
             }
+            target = visible
         }
-        fitWindowToVideoAspectOnce()
+        isAnimatingFullscreen = true
+        appState.ambientRenderer.isAnimatingResize = true
+        frameAnimator.animate(window: window, to: target, duration: 0.28, label: "Fill") {
+            self.isAnimatingFullscreen = false
+            self.appState.ambientRenderer.isAnimatingResize = false
+            self.ambientRefreshToken &+= 1
+        }
     }
 
     private func toggleMiniPlayer() {
@@ -551,20 +771,17 @@ struct PlayerWindowView: View {
             if window.styleMask.contains(.fullScreen) {
                 window.toggleFullScreen(nil)
             }
-            if mpv.videoHeight > 0 && !isFullscreen && !didFitCurrentVideo {
+            if mpv.videoHeight > 0 && mpv.videoWidth > 0 && !isFullscreen && !didFitCurrentVideo {
                 didFitCurrentVideo = true
                 fitWindowToVideoAspectOnce()
             }
         }
     }
 
-    /// One-shot resize of the windowed player to match the video's exact aspect ratio.
-    /// Intentionally does NOT lock `window.contentAspectRatio`, avoiding SwiftUI fullscreen-exit deadlocks.
-    private func fitWindowToVideoAspectOnce() {
-        guard !isFullscreen,
-              let window = NSApp.windows.first(where: { $0.canBecomeMain }) ?? NSApp.keyWindow,
-              !window.styleMask.contains(.fullScreen),
-              let screen = window.screen ?? NSScreen.main else { return }
+    private func computeVideoAspectWindowFrame(for window: NSWindow) -> NSRect? {
+        guard mpv.videoWidth > 0,
+              mpv.videoHeight > 0,
+              let screen = window.screen ?? NSScreen.main else { return nil }
 
         let aspect: CGFloat
         if mpv.videoAspect > 0.2 {
@@ -572,15 +789,27 @@ struct PlayerWindowView: View {
         } else if mpv.videoWidth > 0 && mpv.videoHeight > 0 {
             aspect = CGFloat(mpv.videoWidth) / CGFloat(mpv.videoHeight)
         } else {
-            return
+            return nil
         }
 
         let visible = screen.visibleFrame
         let maxW = visible.width * 0.86
-        let maxH = visible.height * 0.86
+        let maxH = max(240, visible.height * 0.86 - Self.titleBarHeight)
 
-        var targetW: CGFloat = mpv.videoWidth > 0 ? max(CGFloat(mpv.videoWidth), 820) : 1024
-        var targetH: CGFloat = targetW / aspect
+        var targetW: CGFloat
+        var targetH: CGFloat
+        if aspect < 0.85 {
+            // Vertical video (e.g. 9:16): size by height first so it stays crisp and tall with no side bars.
+            targetH = min(maxH, mpv.videoHeight > 0 ? max(CGFloat(mpv.videoHeight), 640) : 760)
+            targetW = targetH * aspect
+            if targetW < 360 {
+                targetW = 360
+                targetH = targetW / aspect
+            }
+        } else {
+            targetW = mpv.videoWidth > 0 ? max(CGFloat(mpv.videoWidth), 820) : 1024
+            targetH = targetW / aspect
+        }
 
         if targetW > maxW {
             targetW = maxW
@@ -591,13 +820,159 @@ struct PlayerWindowView: View {
             targetW = targetH * aspect
         }
 
-        let contentRect = NSRect(x: 0, y: 0, width: targetW.rounded(), height: targetH.rounded())
+        let contentRect = NSRect(x: 0, y: 0, width: targetW.rounded(), height: (targetH + Self.titleBarHeight).rounded())
         let frameSize = window.frameRect(forContentRect: contentRect).size
         let newOrigin = NSPoint(
             x: visible.midX - frameSize.width / 2,
             y: visible.midY - frameSize.height / 2
         )
 
-        window.setFrame(NSRect(origin: newOrigin, size: frameSize), display: true, animate: false)
+        return NSRect(origin: newOrigin, size: frameSize)
+    }
+
+    /// One-shot resize of the windowed player to match the video's exact aspect ratio.
+    /// Intentionally does NOT lock `window.contentAspectRatio`, avoiding SwiftUI fullscreen-exit deadlocks.
+    private func fitWindowToVideoAspectOnce() {
+        guard !isFullscreen,
+              let window = playerWindow(),
+              !window.styleMask.contains(.fullScreen),
+              let frame = computeVideoAspectWindowFrame(for: window) else { return }
+        window.setFrame(frame, display: true, animate: false)
+    }
+}
+
+/// Isolates Inspector drag state using a fixed global coordinate space (prevents .local frame feedback stutter).
+private struct DraggableInspectorHost: View {
+    let glassSettings: GlassSettings
+    let resetKey: String
+    let maxScrollHeight: CGFloat
+
+    @State private var offset: CGSize = .zero
+    @GestureState private var dragDelta: CGSize = .zero
+
+    var body: some View {
+        let dragging = dragDelta != .zero
+        PlayerInspectorPopover(
+            maxScrollHeight: maxScrollHeight,
+            onResetPosition: {
+                withAnimation(glassSettings.animation(VyroTheme.standardSpring)) {
+                    offset = .zero
+                }
+            }
+        )
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .updating($dragDelta) { value, state, _ in
+                    state = value.translation
+                }
+                .onEnded { value in
+                    offset.width += value.translation.width
+                    offset.height += value.translation.height
+                }
+        )
+        .offset(
+            x: offset.width + dragDelta.width,
+            y: offset.height + dragDelta.height
+        )
+        .transaction { txn in
+            if dragging {
+                txn.animation = nil
+            }
+        }
+        .onChange(of: resetKey) { _, _ in
+            offset = .zero
+        }
+    }
+}
+
+/// Isolates OSC drag state using a fixed global coordinate space (prevents .local frame feedback stutter).
+private struct DraggableOSCHost: View {
+    @Binding var showInspector: Bool
+    let isFullscreen: Bool
+    let availableWidth: CGFloat
+    let resetKey: String
+    let onToggleFullscreen: () -> Void
+    let onToggleMiniPlayer: () -> Void
+
+    @State private var offset: CGSize = .zero
+    @State private var dragLock = OSCDragLock()
+    @GestureState private var dragDelta: CGSize = .zero
+
+    var body: some View {
+        let dragging = dragDelta != .zero
+        FloatingOSCView(
+            showInspector: $showInspector,
+            isFullscreen: isFullscreen,
+            availableWidth: availableWidth,
+            dragLock: dragLock,
+            onToggleFullscreen: onToggleFullscreen,
+            onToggleMiniPlayer: onToggleMiniPlayer
+        )
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($dragDelta) { value, state, _ in
+                    // If this drag began on the timeline or volume slider, keep the pill locked in place.
+                    if dragLock.blockedCurrentDrag {
+                        return
+                    }
+                    if dragLock.isSliderActive && !dragLock.didBeginOSCDrag {
+                        dragLock.blockedCurrentDrag = true
+                        return
+                    }
+                    dragLock.didBeginOSCDrag = true
+                    state = value.translation
+                }
+                .onEnded { value in
+                    if dragLock.didBeginOSCDrag && !dragLock.blockedCurrentDrag {
+                        offset.width += value.translation.width
+                        offset.height += value.translation.height
+                    }
+                    dragLock.didBeginOSCDrag = false
+                    dragLock.blockedCurrentDrag = false
+                }
+        )
+        .offset(
+            x: offset.width + dragDelta.width,
+            y: offset.height + dragDelta.height
+        )
+        .transaction { txn in
+            if dragging {
+                txn.animation = nil
+            }
+        }
+        .onChange(of: resetKey) { _, _ in
+            offset = .zero
+        }
+    }
+}
+
+/// Native titlebar drag strip so dragging anywhere on the top bar moves the window smoothly
+/// and double-clicking animates Fill cleanly via CADisplayLink (no NSMoveHelper crash).
+private final class TitleBarDragNSView: NSView {
+    var onDoubleClick: (() -> Void)?
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            DispatchQueue.main.async { [weak self] in
+                self?.onDoubleClick?()
+            }
+            return
+        }
+        window?.performDrag(with: event)
+    }
+}
+
+private struct TitleBarDragArea: NSViewRepresentable {
+    var onDoubleClick: () -> Void
+
+    func makeNSView(context: Context) -> TitleBarDragNSView {
+        let view = TitleBarDragNSView()
+        view.onDoubleClick = onDoubleClick
+        return view
+    }
+
+    func updateNSView(_ nsView: TitleBarDragNSView, context: Context) {
+        nsView.onDoubleClick = onDoubleClick
     }
 }

@@ -19,9 +19,11 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
     private var smoothedBuffer: [Float]
     private var incomingTexture: MTLTexture?
     private let lock = NSLock()
+    private let processQueue = DispatchQueue(label: "com.vyro.ambient.process", qos: .userInitiated)
 
     public var parameters: AmbientParameters = AmbientMode.balanced.presetParameters
     public var isEnabled: Bool = true
+    public var isAnimatingResize: Bool = false
     public weak var targetView: MTKView?
     private var hasFrame = false
     private var lastAvgLuma: Float = -1
@@ -55,9 +57,24 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     /// Feeds a downsampled RGBA8 frame (128x72), crops out empty/black bars, snaps instantly on scene cuts/seeks,
-    /// and updates the Metal backdrop immediately on the same frame.
+    /// and updates the Metal backdrop off the main thread so playback never stalls UI dragging.
     public func ingestFrameRGBA(_ bytes: UnsafePointer<UInt8>, width: Int, height: Int, flipVertically: Bool = false) {
         guard width == Self.sampleWidth, height == Self.sampleHeight else { return }
+        let byteCount = width * height * 4
+        let copy = Data(bytes: bytes, count: byteCount)
+        processQueue.async { [weak self] in
+            self?.processFrameData(copy, width: width, height: height, flipVertically: flipVertically)
+        }
+    }
+
+    private func processFrameData(_ data: Data, width: Int, height: Int, flipVertically: Bool) {
+        data.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            self.processFrameRGBA(bytes, width: width, height: height, flipVertically: flipVertically)
+        }
+    }
+
+    private func processFrameRGBA(_ bytes: UnsafePointer<UInt8>, width: Int, height: Int, flipVertically: Bool) {
         let baseAlpha = Float(min(max(parameters.smoothing, 0.25), 1.0))
         let pixelCount = width * height
 
@@ -151,7 +168,7 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
             withBytes: uploadBytes,
             bytesPerRow: width * 4
         )
-        let shouldDraw = isEnabled
+        let shouldDraw = isEnabled && !isAnimatingResize
         let viewToDraw = targetView
         lock.unlock()
 
@@ -245,11 +262,18 @@ public struct AmbientBackdropView: NSViewRepresentable {
     public let renderer: AmbientMetalRenderer
     public let parameters: AmbientParameters
     public let isEnabled: Bool
+    public var isAnimatingResize: Bool
 
-    public init(renderer: AmbientMetalRenderer, parameters: AmbientParameters, isEnabled: Bool) {
+    public init(
+        renderer: AmbientMetalRenderer,
+        parameters: AmbientParameters,
+        isEnabled: Bool,
+        isAnimatingResize: Bool = false
+    ) {
         self.renderer = renderer
         self.parameters = parameters
         self.isEnabled = isEnabled
+        self.isAnimatingResize = isAnimatingResize
     }
 
     public func makeNSView(context: Context) -> MTKView {
@@ -258,6 +282,12 @@ public struct AmbientBackdropView: NSViewRepresentable {
         view.framebufferOnly = false
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        // Blurred backdrop originates from a 128x72 sample; fixing the drawable eliminates
+        // expensive full-resolution Metal reallocations on every frame of resize/fullscreen animations.
+        view.autoResizeDrawable = false
+        view.drawableSize = CGSize(width: 640, height: 360)
+        view.layer?.contentsGravity = .resize
+        view.layer?.isOpaque = true
         view.preferredFramesPerSecond = 30
         view.enableSetNeedsDisplay = true
         view.isPaused = true
@@ -265,20 +295,36 @@ public struct AmbientBackdropView: NSViewRepresentable {
         renderer.targetView = view
         renderer.parameters = parameters
         renderer.isEnabled = isEnabled
+        renderer.isAnimatingResize = isAnimatingResize
         view.isHidden = !isEnabled
         return view
     }
 
     public func updateNSView(_ nsView: MTKView, context: Context) {
         let wasEnabled = renderer.isEnabled
+        let wasAnimating = renderer.isAnimatingResize
+        let paramsChanged = renderer.parameters != parameters
+        let enabledChanged = wasEnabled != isEnabled
+        let animSettled = wasAnimating && !isAnimatingResize
+
         renderer.targetView = nsView
         renderer.parameters = parameters
         renderer.isEnabled = isEnabled
+        renderer.isAnimatingResize = isAnimatingResize
         nsView.isHidden = !isEnabled
-        if isEnabled {
-            nsView.setNeedsDisplay(nsView.bounds)
-        } else if wasEnabled {
-            renderer.clear()
+
+        if isAnimatingResize {
+            return
+        }
+
+        // Only force a Metal redraw when Ambient settings/enabled state actually changed,
+        // or right after a resize/fullscreen animation settles.
+        if enabledChanged || paramsChanged || animSettled {
+            if isEnabled {
+                nsView.setNeedsDisplay(nsView.bounds)
+            } else if wasEnabled {
+                renderer.clear()
+            }
         }
     }
 }

@@ -189,22 +189,27 @@ public struct VideoFilterState: Equatable {
 public struct AudioEQState: Equatable {
     public static let frequencies: [Int] = [31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
     public var enabled: Bool = false
+    public var activePreset: AudioEQPreset = .flat
     public var preampDB: Double = 0
     public var bands: [Double] = Array(repeating: 0, count: 10) // -12..+12 dB
     public var compressorEnabled: Bool = false
     public var stereoWidenerEnabled: Bool = false
+    public var livePresenceEnabled: Bool = false
     public var stereoMode: StereoMode = .stereo
 
     public init() {}
 
     public mutating func applyPreset(_ preset: AudioEQPreset) {
+        self.activePreset = preset
         self.enabled = preset != .flat
         self.bands = preset.gains
+        self.livePresenceEnabled = (preset == .live)
     }
 }
 
 public enum AudioEQPreset: String, CaseIterable, Identifiable {
     case flat = "Flat"
+    case live = "Live"
     case bassBoost = "Full Bass"
     case vocal = "Vocal Clarity"
     case cinema = "Cinema"
@@ -218,6 +223,7 @@ public enum AudioEQPreset: String, CaseIterable, Identifiable {
     public var gains: [Double] {
         switch self {
         case .flat:       return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        case .live:       return [-2, 0, 2.5, 3.5, 3.5, 3.5, 2.5, 1.5, 1.5, 1.5]
         case .bassBoost:  return [6, 5.5, 4, 2, 0, 0, 0, 0, 0, 0]
         case .vocal:      return [-2, -1, 0, 2.5, 4.5, 4.5, 3, 1.5, 0, -1]
         case .cinema:     return [4, 3, 1, 0, 1.5, 2.5, 2, 2.5, 3, 2]

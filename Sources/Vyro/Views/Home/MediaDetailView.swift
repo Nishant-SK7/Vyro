@@ -129,6 +129,7 @@ struct MediaDetailView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 36)
                 }
+                .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 12, left: 0, bottom: 14, right: 3)))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(VyroTheme.canvas)
@@ -224,6 +225,10 @@ struct MediaDetailView: View {
         }
         .padding(.horizontal, 24)
         .padding(.top, 14)
+        .background {
+            HomeTitleBarDragArea()
+                .padding(.top, -2)
+        }
     }
 
     // MARK: - Full-Bleed Hero Banner + Logo + Action Controls + Synopsis + Ratings

@@ -9,6 +9,7 @@ public struct MediaMetadataRecord: Identifiable, Equatable, Codable, Sendable {
     public enum Provider: String, Codable, Sendable {
         case tmdb
         case tvmaze
+        case cinemeta
         case itunes
     }
 

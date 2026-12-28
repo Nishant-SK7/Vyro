@@ -157,8 +157,8 @@ public final class MetadataService: ObservableObject {
                 if existing.status == .matched {
                     continue
                 }
-                // Re-try previously unmatched entries once a day.
-                if existing.status == .notFound && Date().timeIntervalSince(existing.fetchedAt) < 86_400 {
+                // Automatically retry legacy iTunes notFound entries now that Cinemeta/IMDb is enabled!
+                if existing.status == .notFound && existing.provider != .itunes && Date().timeIntervalSince(existing.fetchedAt) < 86_400 {
                     continue
                 }
             }
@@ -390,12 +390,143 @@ public final class MetadataService: ObservableObject {
             }
         }
 
-        // Zero-API-key built-in fallbacks!
+        // Zero-API-key built-in providers!
         if parsed.kind == .episode {
             return try await fetchTVMazeShow(parsed: parsed)
         } else {
+            if let cinemeta = try await fetchCinemetaMovie(parsed: parsed) {
+                return cinemeta
+            }
             return try await fetchITunesMovie(item: item, parsed: parsed)
         }
+    }
+
+    // MARK: - Free IMDb Suggestion + Cinemeta (Zero API Key — Full Backdrops, Logos, Posters & IMDb Rating!)
+
+    private func fetchCinemetaMovie(parsed: ParsedMediaFilename) async throws -> FetchResult? {
+        var queries: [String] = []
+        for candidate in [parsed.title] + parsed.fallbackTitles {
+            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !queries.contains(trimmed) {
+                queries.append(trimmed)
+            }
+            let dehyphenated = trimmed
+                .replacingOccurrences(of: "-", with: " ")
+                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !dehyphenated.isEmpty && !queries.contains(dehyphenated) {
+                queries.append(dehyphenated)
+            }
+        }
+
+        var matchedIMDbID: String?
+        for q in queries {
+            if let year = parsed.year,
+               let id = try await searchIMDbSuggestion(query: "\(q) \(year)", expectedYear: year, isMovie: true) {
+                matchedIMDbID = id
+                break
+            }
+            if let id = try await searchIMDbSuggestion(query: q, expectedYear: parsed.year, isMovie: true) {
+                matchedIMDbID = id
+                break
+            }
+        }
+
+        guard let imdbID = matchedIMDbID,
+              let metaURL = URL(string: "https://v3-cinemeta.strem.io/meta/movie/\(imdbID).json") else {
+            return nil
+        }
+
+        let (data, response) = try await session.data(from: metaURL)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            return nil
+        }
+        guard let envelope = try? JSONDecoder().decode(CinemetaEnvelope.self, from: data) else {
+            return nil
+        }
+        let meta = envelope.meta
+        let metaID = "cinemeta:movie:\(imdbID)"
+
+        let posterURL = meta.poster?.replacingOccurrences(of: "/small/", with: "/medium/")
+            ?? "https://images.metahub.space/poster/medium/\(imdbID)/img"
+        let backdropURL = meta.background?.replacingOccurrences(of: "/medium/", with: "/large/")
+            ?? "https://images.metahub.space/background/large/\(imdbID)/img"
+        let logoURL = meta.logo ?? "https://images.metahub.space/logo/medium/\(imdbID)/img"
+
+        async let posterFetch = downloadImage(urlString: posterURL, bucket: "posters", key: "\(metaID)_poster")
+        async let backdropFetch = downloadImage(urlString: backdropURL, bucket: "backdrops", key: "\(metaID)_backdrop")
+        async let logoFetch = downloadImage(urlString: logoURL, bucket: "logos", key: "\(metaID)_logo")
+
+        let posterLocal = await posterFetch
+        let backdropLocal = await backdropFetch
+        let logoLocal = await logoFetch
+
+        var castRecords: [MediaCastRecord] = []
+        for (idx, director) in (meta.director ?? []).prefix(3).enumerated() {
+            castRecords.append(MediaCastRecord(metadataID: metaID, name: director, role: "Director", isCrew: true, sortOrder: idx))
+        }
+        for (idx, actor) in (meta.cast ?? []).prefix(16).enumerated() {
+            castRecords.append(MediaCastRecord(metadataID: metaID, name: actor, role: "", isCrew: false, sortOrder: idx))
+        }
+
+        let parsedYear = meta.year.flatMap { Int($0.prefix(4)) } ?? parsed.year
+        let runtimeMin = meta.runtime.flatMap { Int($0.filter(\.isNumber)) }
+        let imdbScore = meta.imdbRating.flatMap { Double($0) }
+        let releaseDate = meta.released.map { String($0.prefix(10)) }
+
+        let record = MediaMetadataRecord(
+            id: metaID,
+            kind: .movie,
+            provider: .cinemeta,
+            externalID: imdbID,
+            status: .matched,
+            title: meta.name,
+            originalTitle: meta.name,
+            overview: meta.description ?? "",
+            year: parsedYear,
+            releaseDate: releaseDate,
+            runtimeMinutes: runtimeMin,
+            genres: meta.genres ?? meta.genre ?? [],
+            imdbRating: imdbScore,
+            posterLocalPath: posterLocal,
+            backdropLocalPath: backdropLocal,
+            logoLocalPath: logoLocal
+        )
+        return FetchResult(record: record, episodes: [], cast: castRecords)
+    }
+
+    private func searchIMDbSuggestion(query: String, expectedYear: Int?, isMovie: Bool) async throws -> String? {
+        let cleaned = query.lowercased()
+            .replacingOccurrences(of: "/", with: " ")
+            .replacingOccurrences(of: ":", with: " ")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = cleaned.first, first.isLetter || first.isNumber else { return nil }
+        guard let encoded = cleaned.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "https://v3.sg.media-imdb.com/suggestion/\(first)/\(encoded).json") else {
+            return nil
+        }
+        let (data, response) = try await session.data(from: url)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            return nil
+        }
+        guard let decoded = try? JSONDecoder().decode(IMDbSuggestionResponse.self, from: data) else {
+            return nil
+        }
+        let candidates = (decoded.d ?? []).filter { item in
+            guard item.id.hasPrefix("tt") else { return false }
+            let qid = (item.qid ?? "").lowercased()
+            if isMovie {
+                return qid == "movie" || qid == "tvmovie" || qid.isEmpty
+            } else {
+                return qid == "tvseries" || qid == "tvminiseries"
+            }
+        }
+        if let expectedYear,
+           let exact = candidates.first(where: { $0.y == expectedYear }) {
+            return exact.id
+        }
+        return candidates.first?.id
     }
 
     // MARK: - TMDB (Full Infuse Quality: Backdrops, Transparent Logos, Cast, Ratings, Seasons)
@@ -1189,4 +1320,35 @@ private struct OMDbRatingItem: Decodable {
         case source = "Source"
         case value = "Value"
     }
+}
+
+private struct IMDbSuggestionResponse: Decodable {
+    let d: [IMDbSuggestionItem]?
+}
+
+private struct IMDbSuggestionItem: Decodable {
+    let id: String
+    let l: String?
+    let qid: String?
+    let y: Int?
+}
+
+private struct CinemetaEnvelope: Decodable {
+    let meta: CinemetaMeta
+}
+
+private struct CinemetaMeta: Decodable {
+    let name: String
+    let year: String?
+    let released: String?
+    let runtime: String?
+    let description: String?
+    let imdbRating: String?
+    let genre: [String]?
+    let genres: [String]?
+    let director: [String]?
+    let cast: [String]?
+    let poster: String?
+    let background: String?
+    let logo: String?
 }

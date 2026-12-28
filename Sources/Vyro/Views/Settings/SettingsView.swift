@@ -81,6 +81,7 @@ struct SettingsView: View {
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 2)))
             }
         }
         .onAppear {

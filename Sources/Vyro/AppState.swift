@@ -47,6 +47,7 @@ public final class AppState: ObservableObject {
     @Published public var activeMediaInfo: MediaInfoReport?
     @Published public var activeQueue: [MediaItem] = []
     @Published public var activeQueueIndex: Int = 0
+    @Published public var isShuffleEnabled: Bool = false
     @Published public var defaultPlaybackSpeed: Double = 1.0
     @Published public var showRemainingTime: Bool = true
     @Published public var preferredAudioLanguages: String = ""
@@ -197,6 +198,7 @@ public final class AppState: ObservableObject {
     }
 
     public func openDetail(_ entry: LibraryEntry) {
+        NSApp.keyWindow?.makeFirstResponder(nil)
         withAnimation(glassSettings.animation(.spring(response: 0.36, dampingFraction: 0.88))) {
             selectedDetailEntry = entry
         }
@@ -248,18 +250,55 @@ public final class AppState: ObservableObject {
         isPlayerPresented = true
     }
 
+    public func toggleShuffle() {
+        isShuffleEnabled.toggle()
+        mpv.showOSD(isShuffleEnabled ? "Shuffle: On" : "Shuffle: Off")
+    }
+
     public func playNext() {
-        guard !activeQueue.isEmpty else { return }
-        activeQueueIndex = (activeQueueIndex + 1) % activeQueue.count
+        guard !activeQueue.isEmpty else {
+            mpv.showOSD("No next track")
+            return
+        }
+        if activeQueue.count == 1 {
+            mpv.showOSD("No next track")
+            return
+        }
+        if isShuffleEnabled {
+            var nextIdx = Int.random(in: 0..<activeQueue.count)
+            if nextIdx == activeQueueIndex {
+                nextIdx = (nextIdx + 1) % activeQueue.count
+            }
+            activeQueueIndex = nextIdx
+        } else {
+            activeQueueIndex = (activeQueueIndex + 1) % activeQueue.count
+        }
         let next = activeQueue[activeQueueIndex]
         mpv.load(path: next.path, title: next.title)
+        mpv.showOSD("Next: \(next.title)")
     }
 
     public func playPrevious() {
-        guard !activeQueue.isEmpty else { return }
-        activeQueueIndex = (activeQueueIndex - 1 + activeQueue.count) % activeQueue.count
+        guard !activeQueue.isEmpty else {
+            mpv.showOSD("No previous track")
+            return
+        }
+        if activeQueue.count == 1 {
+            mpv.showOSD("No previous track")
+            return
+        }
+        if isShuffleEnabled {
+            var prevIdx = Int.random(in: 0..<activeQueue.count)
+            if prevIdx == activeQueueIndex {
+                prevIdx = (prevIdx + activeQueue.count - 1) % activeQueue.count
+            }
+            activeQueueIndex = prevIdx
+        } else {
+            activeQueueIndex = (activeQueueIndex - 1 + activeQueue.count) % activeQueue.count
+        }
         let prev = activeQueue[activeQueueIndex]
         mpv.load(path: prev.path, title: prev.title)
+        mpv.showOSD("Previous: \(prev.title)")
     }
 
     /// Returns the grouped TV series queue for the currently playing file, or `nil` for movies/streams.

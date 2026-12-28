@@ -71,6 +71,7 @@ public final class MPVEngine: ObservableObject {
     private var osdHideWorkItem: DispatchWorkItem?
     private var lastSavedSpeed: Double = 1.0
     private var isBoosted: Bool = false
+    private var lastSelectedSubtitleID: Int = 0
     private var lastCheckpointTime: TimeInterval = 0
     private var lastPositionEmitTime: TimeInterval = 0
     private var isRenderContextReady = false
@@ -473,6 +474,7 @@ public final class MPVEngine: ObservableObject {
     private func performLoad(path: String, title: String?, resumeAt: Double) {
         abLoopA = nil
         abLoopB = nil
+        lastSelectedSubtitleID = 0
         command(["loadfile", path, "replace"])
         setPropertyFlag("pause", false)
         if resumeAt > 2.0 {
@@ -577,11 +579,165 @@ public final class MPVEngine: ObservableObject {
 
     public func setSubtitleTrack(_ id: Int) {
         if id <= 0 {
+            if selectedSubtitleID > 0 {
+                lastSelectedSubtitleID = selectedSubtitleID
+            }
             setPropertyString("sid", "no")
         } else {
+            lastSelectedSubtitleID = id
             setPropertyInt("sid", Int64(id))
         }
         selectedSubtitleID = id
+    }
+
+    public func cycleAudioTrack() {
+        guard !audioTracks.isEmpty else {
+            showOSD("No audio tracks")
+            return
+        }
+        if audioTracks.count == 1 {
+            let only = audioTracks[0]
+            setAudioTrack(only.id)
+            showOSD("Audio: \(only.displayName)")
+            return
+        }
+        let currentIdx = audioTracks.firstIndex(where: { $0.id == selectedAudioID }) ?? -1
+        let next = audioTracks[(currentIdx + 1) % audioTracks.count]
+        setAudioTrack(next.id)
+        showOSD("Audio: \(next.displayName)")
+    }
+
+    public func cycleSubtitleTrack() {
+        guard !subtitleTracks.isEmpty else {
+            showOSD("No subtitle tracks")
+            return
+        }
+        if selectedSubtitleID <= 0 {
+            let first = subtitleTracks[0]
+            setSubtitleTrack(first.id)
+            showOSD("Subtitles: \(first.displayName)")
+        } else if let idx = subtitleTracks.firstIndex(where: { $0.id == selectedSubtitleID }) {
+            if idx + 1 < subtitleTracks.count {
+                let next = subtitleTracks[idx + 1]
+                setSubtitleTrack(next.id)
+                showOSD("Subtitles: \(next.displayName)")
+            } else {
+                setSubtitleTrack(0)
+                showOSD("Subtitles: Off")
+            }
+        } else {
+            setSubtitleTrack(0)
+            showOSD("Subtitles: Off")
+        }
+    }
+
+    public func toggleSubtitles() {
+        guard !subtitleTracks.isEmpty else {
+            showOSD("No subtitle tracks")
+            return
+        }
+        if selectedSubtitleID > 0 {
+            lastSelectedSubtitleID = selectedSubtitleID
+            setSubtitleTrack(0)
+            showOSD("Subtitles: Off")
+        } else if lastSelectedSubtitleID > 0,
+                  let restored = subtitleTracks.first(where: { $0.id == lastSelectedSubtitleID }) {
+            setSubtitleTrack(restored.id)
+            showOSD("Subtitles: \(restored.displayName)")
+        } else if let first = subtitleTracks.first {
+            setSubtitleTrack(first.id)
+            showOSD("Subtitles: \(first.displayName)")
+        }
+    }
+
+    public func showPositionOSD() {
+        let posText = Self.formatTime(position)
+        if duration > 0 {
+            let pct = Int(((position / duration) * 100).rounded())
+            showOSD("\(posText) / \(Self.formatTime(duration)) (\(pct)%)")
+        } else {
+            showOSD(posText)
+        }
+    }
+
+    public func nextChapter() {
+        guard !chapters.isEmpty else {
+            showOSD("No chapters")
+            return
+        }
+        let currentIdx = chapters.lastIndex(where: { $0.time <= position + 0.5 }) ?? -1
+        let targetIdx = min(currentIdx + 1, chapters.count - 1)
+        if targetIdx == currentIdx && currentIdx == chapters.count - 1 {
+            showOSD("Last chapter: \(chapters[currentIdx].title)")
+            return
+        }
+        let chapter = chapters[max(0, targetIdx)]
+        seek(to: chapter.time, exact: true)
+        showOSD("Chapter: \(chapter.title)")
+    }
+
+    public func previousChapter() {
+        guard !chapters.isEmpty else {
+            showOSD("No chapters")
+            return
+        }
+        let currentIdx = chapters.lastIndex(where: { $0.time <= position + 0.5 }) ?? 0
+        // If more than 3 seconds into the current chapter, jump back to its start; otherwise go to previous.
+        let targetIdx: Int
+        if currentIdx >= 0 && (position - chapters[currentIdx].time) > 3.0 {
+            targetIdx = currentIdx
+        } else {
+            targetIdx = max(0, currentIdx - 1)
+        }
+        let chapter = chapters[targetIdx]
+        seek(to: chapter.time, exact: true)
+        showOSD("Chapter: \(chapter.title)")
+    }
+
+    public func cycleRepeatMode() {
+        let modes: [RepeatMode] = [.off, .all, .one]
+        let idx = modes.firstIndex(of: repeatMode) ?? 0
+        setRepeatMode(modes[(idx + 1) % modes.count])
+    }
+
+    public func cycleAspectRatio() {
+        let all = AspectRatioPreset.allCases
+        let idx = all.firstIndex(of: videoFilters.aspect) ?? 0
+        let next = all[(idx + 1) % all.count]
+        videoFilters.aspect = next
+        applyVideoFilters()
+        showOSD("Aspect Ratio: \(next.rawValue)")
+    }
+
+    public func cycleCropRatio() {
+        let all = CropPreset.allCases
+        let idx = all.firstIndex(of: videoFilters.crop) ?? 0
+        let next = all[(idx + 1) % all.count]
+        videoFilters.crop = next
+        applyVideoFilters()
+        showOSD("Crop: \(next.rawValue)")
+    }
+
+    public func toggleDeinterlace() {
+        let next: DeinterlaceMode = (videoFilters.deinterlace == .off) ? .on : .off
+        videoFilters.deinterlace = next
+        applyVideoFilters()
+        showOSD("Deinterlace: \(next.rawValue)")
+    }
+
+    public func cycleZoomMode() {
+        let presets: [(zoom: Double, label: String)] = [
+            (0.0, "100% (Fit)"),
+            (0.15, "111%"),
+            (0.32, "125%"),
+            (0.58, "150%"),
+            (1.0, "200%")
+        ]
+        let currentIdx = presets.firstIndex(where: { abs($0.zoom - videoFilters.zoom) < 0.05 }) ?? -1
+        let next = presets[(currentIdx + 1) % presets.count]
+        videoFilters.zoom = next.zoom
+        applyVideoFilters()
+        showOSD("Zoom: \(next.label)")
     }
 
     public func setSecondarySubtitleTrack(_ id: Int) {

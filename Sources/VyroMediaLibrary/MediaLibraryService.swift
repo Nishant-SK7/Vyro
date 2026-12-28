@@ -84,20 +84,25 @@ public final class MediaLibraryService: ObservableObject {
 
                 let canonical = PathAccessValidator.canonicalize(fileURL)
                 let fileName = fileURL.lastPathComponent
-                let (title, year) = Self.parseDisplayTitleAndYear(from: fileURL.deletingPathExtension().lastPathComponent)
-                let category = Self.categorize(path: canonical, fileName: fileName)
+                let parsed = FilenameParser.parse(fileName: fileName, folderName: fileURL.deletingLastPathComponent().lastPathComponent)
+                let yearStr = parsed.year.map { String($0) }
+                let category = Self.categorize(path: canonical, fileName: fileName, parsed: parsed)
 
                 discovered.append(
                     MediaItem(
                         url: fileURL,
                         path: canonical,
                         fileName: fileName,
-                        title: title,
-                        year: year,
+                        title: parsed.title,
+                        year: yearStr,
                         folderPath: fileURL.deletingLastPathComponent().path,
                         fileSize: Int64(values?.fileSize ?? 0),
                         dateModified: values?.contentModificationDate ?? Date.distantPast,
-                        category: category
+                        category: category,
+                        seasonNumber: parsed.seasonNumber,
+                        episodeNumber: parsed.episodeNumber,
+                        parsedResolution: parsed.resolution,
+                        showKey: parsed.normalizedShowKey
                     )
                 )
             }
@@ -154,18 +159,22 @@ public final class MediaLibraryService: ObservableObject {
             } else if values?.isRegularFile == true,
                       MediaItem.supportedExtensions.contains(entry.pathExtension.lowercased()) {
                 let canonical = PathAccessValidator.canonicalize(entry)
-                let (title, year) = Self.parseDisplayTitleAndYear(from: entry.deletingPathExtension().lastPathComponent)
+                let parsed = FilenameParser.parse(fileName: entry.lastPathComponent, folderName: folderURL.lastPathComponent)
                 videos.append(
                     MediaItem(
                         url: entry,
                         path: canonical,
                         fileName: entry.lastPathComponent,
-                        title: title,
-                        year: year,
+                        title: parsed.title,
+                        year: parsed.year.map { String($0) },
                         folderPath: folderURL.path,
                         fileSize: Int64(values?.fileSize ?? 0),
                         dateModified: values?.contentModificationDate ?? Date.distantPast,
-                        category: Self.categorize(path: canonical, fileName: entry.lastPathComponent)
+                        category: Self.categorize(path: canonical, fileName: entry.lastPathComponent, parsed: parsed),
+                        seasonNumber: parsed.seasonNumber,
+                        episodeNumber: parsed.episodeNumber,
+                        parsedResolution: parsed.resolution,
+                        showKey: parsed.normalizedShowKey
                     )
                 )
             }
@@ -224,7 +233,7 @@ public final class MediaLibraryService: ObservableObject {
 
     // MARK: - Smart Categorization & Title Cleanup
 
-    public nonisolated static func categorize(path: String, fileName: String) -> MediaCategory {
+    public nonisolated static func categorize(path: String, fileName: String, parsed: ParsedMediaFilename? = nil) -> MediaCategory {
         let lowerPath = path.lowercased()
         let lowerName = fileName.lowercased()
 
@@ -234,7 +243,8 @@ public final class MediaLibraryService: ObservableObject {
             return .anime
         }
 
-        if lowerPath.contains("/tv") ||
+        if parsed?.kind == .episode ||
+            lowerPath.contains("/tv") ||
             lowerPath.contains("/series/") ||
             lowerPath.contains("/shows/") ||
             lowerName.range(of: "s\\d{1,2}e\\d{1,2}", options: .regularExpression) != nil ||
@@ -244,6 +254,7 @@ public final class MediaLibraryService: ObservableObject {
 
         if lowerPath.contains("/movies/") ||
             lowerPath.contains("/films/") ||
+            parsed?.year != nil ||
             lowerName.range(of: "\\b(19|20)\\d{2}\\b", options: .regularExpression) != nil {
             return .films
         }

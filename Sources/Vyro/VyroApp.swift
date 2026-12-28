@@ -36,6 +36,7 @@ struct VyroApp: App {
                 .environmentObject(appState.ambientSettings)
                 .environmentObject(appState.permissionManager)
                 .environmentObject(appState.libraryService)
+                .environmentObject(appState.metadataService)
                 .environmentObject(appState.mpv)
                 .preferredColorScheme(.dark)
                 .frame(minWidth: 480, minHeight: 220)
@@ -140,6 +141,7 @@ struct VyroApp: App {
                 .environmentObject(appState.glassSettings)
                 .environmentObject(appState.ambientSettings)
                 .environmentObject(appState.permissionManager)
+                .environmentObject(appState.metadataService)
                 .preferredColorScheme(.dark)
                 .frame(width: 780, height: 560)
         }

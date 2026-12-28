@@ -1,4 +1,5 @@
 import VyroDesignSystem
+import VyroMediaLibrary
 import VyroMPVCore
 import VyroPermissions
 import SwiftUI
@@ -8,13 +9,18 @@ struct SettingsView: View {
     @EnvironmentObject private var glassSettings: GlassSettings
     @EnvironmentObject private var ambientSettings: AmbientSettings
     @EnvironmentObject private var permissionManager: FolderPermissionManager
+    @EnvironmentObject private var metadataService: MetadataService
 
     @State private var selectedSection: SettingsSection = .folders
     @State private var searchText = ""
     @State private var mpvConfText = ""
+    @State private var tmdbKeyInput = ""
+    @State private var omdbKeyInput = ""
+    @State private var savedKeysNotice = false
 
     enum SettingsSection: String, CaseIterable, Identifiable {
         case folders = "Folders & Permissions"
+        case metadata = "Metadata & Artwork"
         case glass = "Liquid Glass UI"
         case ambient = "Ambient Mode"
         case playback = "Playback & Speed"
@@ -26,6 +32,7 @@ struct SettingsView: View {
         var icon: String {
             switch self {
             case .folders: return "lock.shield.fill"
+            case .metadata: return "sparkles.rectangle.stack.fill"
             case .glass: return "square.on.square.dashed"
             case .ambient: return "sparkles"
             case .playback: return "speedometer"
@@ -63,6 +70,7 @@ struct SettingsView: View {
 
                     switch selectedSection {
                     case .folders: foldersSection
+                    case .metadata: metadataSection
                     case .glass: glassSection
                     case .ambient: ambientSection
                     case .playback: playbackSection
@@ -75,7 +83,91 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .onAppear { loadMPVConf() }
+        .onAppear {
+            loadMPVConf()
+            tmdbKeyInput = MetadataKeychain.read(account: MetadataKeychain.tmdbKeyAccount)
+            omdbKeyInput = MetadataKeychain.read(account: MetadataKeychain.omdbKeyAccount)
+        }
+    }
+
+    private var metadataSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Vyro automatically finds titles, posters, banners, ratings, episode names, and cast when you're online, saves everything locally (SQLite + MetadataCache), and works 100% offline afterward. When offline, no internet popups are shown.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(metadataService.isOnline ? Color.green : Color.orange)
+                    .frame(width: 9, height: 9)
+                Text(metadataService.isOnline
+                     ? (metadataService.isSyncing ? "Online — Fetching info in background…" : "Online")
+                     : "Offline — Waiting silently (videos play normally)")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Text("\(metadataService.cachedCount) cached")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.06)))
+
+            Form {
+                Toggle("Auto-fetch metadata & artwork when online", isOn: $metadataService.autoFetchEnabled)
+
+                Section("Built-in Free Providers (Zero Setup)") {
+                    LabeledContent("TV Shows & Anime", value: "TVMaze (banners, posters, episodes, cast)")
+                    LabeledContent("Movies", value: "iTunes Search (posters, synopsis, runtime, MPAA)")
+                }
+
+                Section("Optional Upgrade Keys (Stored in macOS Keychain)") {
+                    SecureField("TMDB API Key or Read Access Token (free)", text: $tmdbKeyInput)
+                    Text("Unlocks full Infuse-grade movie & TV backdrops, transparent title logos, TMDB ratings, certifications, and full cast portraits (themoviedb.org).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    SecureField("OMDb API Key (optional)", text: $omdbKeyInput)
+                    Text("Adds IMDb, Rotten Tomatoes, and Metascore rating badges alongside TMDB.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    HStack {
+                        Button("Save Keys") {
+                            MetadataKeychain.save(tmdbKeyInput, account: MetadataKeychain.tmdbKeyAccount)
+                            MetadataKeychain.save(omdbKeyInput, account: MetadataKeychain.omdbKeyAccount)
+                            metadataService.refreshAPIKeyStatus()
+                            savedKeysNotice = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                                savedKeysNotice = false
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(VyroTheme.accent)
+
+                        if savedKeysNotice {
+                            Text("Saved to Keychain")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.green)
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            HStack(spacing: 12) {
+                Button("Fetch Missing Info Now") {
+                    metadataService.refreshAll(items: appState.libraryService.items)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(VyroTheme.accent)
+                .disabled(!metadataService.isOnline)
+
+                Button("Clear Cached Metadata", role: .destructive) {
+                    metadataService.clearCache()
+                }
+                .buttonStyle(.bordered)
+            }
+        }
     }
 
     private var foldersSection: some View {

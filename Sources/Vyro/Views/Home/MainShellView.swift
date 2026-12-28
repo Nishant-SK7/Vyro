@@ -9,6 +9,7 @@ struct MainShellView: View {
     @EnvironmentObject private var library: MediaLibraryService
     @State private var isDropTargeted = false
     @State private var titleBarDoubleClickMonitor: Any?
+    @State private var detailEscapeMonitor: Any?
     @State private var preFillFrame: NSRect?
     @State private var fillAnimator = WindowFrameAnimator()
 
@@ -95,12 +96,15 @@ struct MainShellView: View {
                     )
                     window.setFrame(NSRect(origin: origin, size: frameSize), display: true, animate: false)
                 }
+                window.makeFirstResponder(nil)
             }
             installTitleBarDoubleClickMonitor()
+            installDetailEscapeMonitor()
         }
         .onDisappear {
             fillAnimator.cancel()
             removeTitleBarDoubleClickMonitor()
+            removeDetailEscapeMonitor()
         }
         .overlay {
             if isDropTargeted {
@@ -390,6 +394,43 @@ struct MainShellView: View {
         if let monitor = titleBarDoubleClickMonitor {
             NSEvent.removeMonitor(monitor)
             titleBarDoubleClickMonitor = nil
+        }
+    }
+
+    private func installDetailEscapeMonitor() {
+        removeDetailEscapeMonitor()
+        detailEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard !appState.isPlayerPresented,
+                  appState.selectedDetailEntry != nil,
+                  event.keyCode == 53 else { // Escape
+                return event
+            }
+            let keyWindow = event.window ?? NSApp.keyWindow
+            if let keyWindow, keyWindow.attachedSheet != nil || keyWindow.isSheet {
+                return event
+            }
+            if keyWindow?.identifier?.rawValue == "com_apple_SwiftUI_Settings_window" {
+                return event
+            }
+            // If the user is actively typing a search query, first Esc clears focus instead of leaving detail view.
+            if let responder = keyWindow?.firstResponder,
+               (responder is NSTextView || responder is NSTextField),
+               !appState.searchQuery.isEmpty {
+                keyWindow?.makeFirstResponder(nil)
+                return nil
+            }
+            keyWindow?.makeFirstResponder(nil)
+            DispatchQueue.main.async {
+                appState.closeDetail()
+            }
+            return nil
+        }
+    }
+
+    private func removeDetailEscapeMonitor() {
+        if let monitor = detailEscapeMonitor {
+            NSEvent.removeMonitor(monitor)
+            detailEscapeMonitor = nil
         }
     }
 

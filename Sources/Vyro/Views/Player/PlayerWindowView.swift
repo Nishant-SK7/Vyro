@@ -10,6 +10,13 @@ private final class RevealController {
     var lastRevealTime: TimeInterval = 0
 }
 
+private final class SpaceHoldController {
+    var isDown = false
+    var didBoost = false
+    var wasPausedBeforeHold = false
+    var holdWorkItem: DispatchWorkItem?
+}
+
 /// Intercepts the macOS titlebar green button while the player is active so clicking it uses
 /// Vyro's instant fullscreen instead of native Space fullscreen (which deadlocks WindowGroup +
 /// CAOpenGLLayer on exit in macOS 27). Restores original target/action when returning Home.
@@ -59,6 +66,7 @@ struct PlayerWindowView: View {
     @State private var showInspector = false
     @State private var showQueue = false
     @State private var revealController = RevealController()
+    @State private var spaceHold = SpaceHoldController()
     @State private var zoomInterceptor = ZoomButtonInterceptor()
     @State private var frameAnimator = WindowFrameAnimator()
     @State private var ambientRefreshToken: Int = 0
@@ -67,6 +75,7 @@ struct PlayerWindowView: View {
     @State private var savedWindowedFrame: NSRect?
     @State private var preFillFrame: NSRect?
     @State private var keyMonitor: Any?
+    @State private var keyUpMonitor: Any?
     @State private var mouseMonitor: Any?
     @State private var didFitCurrentVideo = false
 
@@ -121,6 +130,9 @@ struct PlayerWindowView: View {
         // NOTE: Do NOT mutate NSApp.presentationOptions inside didResignActive/didBecomeActive.
         // macOS automatically switches presentation options per active app; changing it during
         // deactivation fights focus transfer on multi-display setups and bounces focus back to Vyro.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            releaseSpaceHoldIfNeeded()
+        }
         .onChange(of: mpv.videoHeight) { _, newHeight in
             if newHeight > 0 && mpv.videoWidth > 0 && !isFullscreen && !didFitCurrentVideo {
                 didFitCurrentVideo = true
@@ -145,6 +157,12 @@ struct PlayerWindowView: View {
             if !newPath.isEmpty && !newPath.contains("://") {
                 TimelinePreviewService.shared.prepareStoryboard(for: newPath)
             }
+        }
+        .onChange(of: showInspector) { _, isOpen in
+            if !isOpen { revealControls() }
+        }
+        .onChange(of: showQueue) { _, isOpen in
+            if !isOpen { revealControls() }
         }
         .onDisappear {
             frameAnimator.cancel()
@@ -448,6 +466,22 @@ struct PlayerWindowView: View {
         }
     }
 
+    private func releaseSpaceHoldIfNeeded() {
+        spaceHold.holdWorkItem?.cancel()
+        spaceHold.holdWorkItem = nil
+        let wasBoost = spaceHold.didBoost
+        let restorePause = spaceHold.wasPausedBeforeHold
+        spaceHold.isDown = false
+        spaceHold.didBoost = false
+        spaceHold.wasPausedBeforeHold = false
+        if wasBoost {
+            mpv.endTemporarySpeedBoost()
+            if restorePause {
+                mpv.setPaused(true)
+            }
+        }
+    }
+
     private func installKeyboardMonitor() {
         removeKeyboardMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -456,31 +490,137 @@ struct PlayerWindowView: View {
                responder is NSTextView || responder is NSTextField {
                 return event
             }
-            // Let Cmd-modified shortcuts flow to menu commands (except Cmd+Left/Right seek and Ctrl+Cmd+F fullscreen).
+
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if flags == [.command, .control] && event.keyCode == 3 { // Ctrl+Cmd+F
+
+            // Space bar: tap = Play/Pause, hold (>= 0.22s) = temporary 2x speed boost.
+            if event.keyCode == 49 && flags.isEmpty {
+                if event.isARepeat {
+                    if spaceHold.isDown && !spaceHold.didBoost {
+                        spaceHold.holdWorkItem?.cancel()
+                        spaceHold.holdWorkItem = nil
+                        spaceHold.didBoost = true
+                        if spaceHold.wasPausedBeforeHold {
+                            mpv.setPaused(false)
+                        }
+                        mpv.beginTemporarySpeedBoost(boostSpeed: 2.0)
+                        revealControls()
+                    }
+                    return nil
+                }
+                if !spaceHold.isDown {
+                    spaceHold.isDown = true
+                    spaceHold.didBoost = false
+                    spaceHold.wasPausedBeforeHold = mpv.isPaused
+                    let work = DispatchWorkItem {
+                        if spaceHold.isDown && !spaceHold.didBoost {
+                            spaceHold.didBoost = true
+                            if spaceHold.wasPausedBeforeHold {
+                                mpv.setPaused(false)
+                            }
+                            mpv.beginTemporarySpeedBoost(boostSpeed: 2.0)
+                            revealControls()
+                        }
+                    }
+                    spaceHold.holdWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: work)
+                }
+                return nil
+            }
+
+            // Fullscreen: Command + F or Control + Command + F
+            if (flags == [.command] || flags == [.command, .control]) && event.keyCode == 3 {
                 toggleFullscreen()
                 return nil
             }
-            if flags.contains(.command) && event.keyCode != 123 && event.keyCode != 124 {
+
+            // Shuffle / Random: Command + Z
+            if flags == [.command] && event.keyCode == 6 {
+                appState.toggleShuffle()
+                revealControls()
+                return nil
+            }
+
+            // Arrow keys (handles VLC jumps & next/previous track with Command/Control/Option/Shift)
+            if event.keyCode == 123 || event.keyCode == 124 {
+                let isRight = event.keyCode == 124
+                let dir: Double = isRight ? 1 : -1
+
+                if flags == [.command] {
+                    if isRight {
+                        appState.playNext()
+                    } else {
+                        appState.playPrevious()
+                    }
+                    revealControls()
+                    return nil
+                } else if flags == [.command, .option, .shift] {
+                    // Long jump (5m)
+                    mpv.seek(by: dir * 300, exact: false)
+                    revealControls()
+                    return nil
+                } else if flags == [.command, .shift] {
+                    // Medium jump (1m)
+                    mpv.seek(by: dir * 60, exact: false)
+                    revealControls()
+                    return nil
+                } else if flags == [.command, .control] {
+                    // Very short jump (3s)
+                    mpv.seek(by: dir * 3, exact: false)
+                    revealControls()
+                    return nil
+                } else if flags == [.option] {
+                    // Secondary seek (30s)
+                    mpv.seek(by: dir * 30, exact: false)
+                    revealControls()
+                    return nil
+                } else if flags == [.shift] {
+                    // Fine exact seek (1s)
+                    mpv.seek(by: dir * 1, exact: true)
+                    revealControls()
+                    return nil
+                } else if flags.isEmpty {
+                    // VLC short jump (10s)
+                    mpv.seek(by: dir * 10, exact: false)
+                    revealControls()
+                    return nil
+                }
+            }
+
+            // Let other Cmd-modified shortcuts flow to the menu bar (Cmd+O, Cmd+U, Cmd+B, Cmd+Opt+S, Cmd+Shift+R, etc.).
+            if flags.contains(.command) {
                 return event
             }
 
+            // Control-modified VLC shortcuts (keyCode-based so ASCII control chars like Ctrl+M -> '\r' never miss).
+            if flags == [.control] {
+                switch event.keyCode {
+                case 46: // Ctrl + M — Open disc menu
+                    mpv.showOSD("Disc menu not supported")
+                    return nil
+                case 2: // Ctrl + D — Next chapter
+                    mpv.nextChapter()
+                    revealControls()
+                    return nil
+                case 32: // Ctrl + U — Previous chapter
+                    mpv.previousChapter()
+                    revealControls()
+                    return nil
+                case 45: // Ctrl + N — Next title
+                    appState.playNext()
+                    revealControls()
+                    return nil
+                case 35: // Ctrl + P — Previous title
+                    appState.playPrevious()
+                    revealControls()
+                    return nil
+                default:
+                    return event
+                }
+            }
+
+            // Volume & Escape
             switch event.keyCode {
-            case 49: // Space
-                mpv.togglePlayPause()
-                revealControls()
-                return nil
-            case 123: // Left arrow
-                let delta: Double = flags.contains(.shift) ? -1 : (flags.contains(.option) || flags.contains(.command) ? -30 : -5)
-                mpv.seek(by: delta, exact: flags.contains(.shift))
-                revealControls()
-                return nil
-            case 124: // Right arrow
-                let delta: Double = flags.contains(.shift) ? 1 : (flags.contains(.option) || flags.contains(.command) ? 30 : 5)
-                mpv.seek(by: delta, exact: flags.contains(.shift))
-                revealControls()
-                return nil
             case 126: // Up arrow
                 mpv.setVolume(mpv.volume + 5)
                 mpv.showOSD("Volume \(Int(mpv.volume.rounded()))%")
@@ -510,19 +650,104 @@ struct PlayerWindowView: View {
                     return nil
                 }
                 return event
+            case 69: // Numpad +
+                mpv.setSpeed(mpv.speed + 0.1)
+                revealControls()
+                return nil
+            case 78: // Numpad -
+                mpv.setSpeed(mpv.speed - 0.1)
+                revealControls()
+                return nil
+            case 81: // Numpad =
+                mpv.setSpeed(1.0)
+                revealControls()
+                return nil
+            default:
+                break
+            }
+
+            // Shift-modified single-key VLC shortcuts.
+            if flags == [.shift] {
+                if event.keyCode == 24 { // Shift + '=' => '+' (Faster)
+                    mpv.setSpeed(mpv.speed + 0.1)
+                    revealControls()
+                    return nil
+                }
+                switch event.keyCode {
+                case 1: // Shift + S — Toggle subtitles on/off
+                    mpv.toggleSubtitles()
+                    revealControls()
+                    return nil
+                case 37: // Shift + L — Loop / Repeat
+                    mpv.cycleRepeatMode()
+                    revealControls()
+                    return nil
+                default:
+                    break
+                }
+            }
+
+            // Unmodified single-key shortcuts.
+            guard flags.isEmpty else { return event }
+            switch event.keyCode {
+            case 46: // M — Mute / Unmute
+                mpv.toggleMute()
+                revealControls()
+                return nil
+            case 3: // F — Toggle fullscreen (kept alongside Cmd+F)
+                toggleFullscreen()
+                return nil
+            case 14: // E — Next frame
+                mpv.frameStepForward()
+                return nil
+            case 34: // I — Show time / position
+                mpv.showPositionOSD()
+                revealControls()
+                return nil
+            case 37: // L — Cycle audio track
+                mpv.cycleAudioTrack()
+                revealControls()
+                return nil
+            case 1: // S — Cycle subtitle track
+                mpv.cycleSubtitleTrack()
+                revealControls()
+                return nil
+            case 38: // J — Subtitle delay up (+50 ms)
+                mpv.adjustSubtitleDelay(by: 0.05)
+                return nil
+            case 4: // H — Subtitle delay down (-50 ms)
+                mpv.adjustSubtitleDelay(by: -0.05)
+                return nil
+            case 0: // A — Cycle aspect ratio
+                mpv.cycleAspectRatio()
+                revealControls()
+                return nil
+            case 8: // C — Cycle cropping ratio
+                mpv.cycleCropRatio()
+                revealControls()
+                return nil
+            case 2: // D — Toggle deinterlacing
+                mpv.toggleDeinterlace()
+                revealControls()
+                return nil
+            case 6: // Z — Change zoom mode
+                mpv.cycleZoomMode()
+                revealControls()
+                return nil
+            case 24: // '=' — Reset playback speed (1.0x)
+                mpv.setSpeed(1.0)
+                revealControls()
+                return nil
+            case 27: // '-' — Slow down (-0.1x)
+                mpv.setSpeed(mpv.speed - 0.1)
+                revealControls()
+                return nil
             default:
                 break
             }
 
             guard let chars = event.charactersIgnoringModifiers?.lowercased() else { return event }
             switch chars {
-            case "m":
-                mpv.toggleMute()
-                revealControls()
-                return nil
-            case "f":
-                toggleFullscreen()
-                return nil
             case "[":
                 mpv.setSpeed(mpv.speed - 0.1)
                 revealControls()
@@ -530,19 +755,6 @@ struct PlayerWindowView: View {
             case "]":
                 mpv.setSpeed(mpv.speed + 0.1)
                 revealControls()
-                return nil
-            case "=":
-                mpv.setSpeed(1.0)
-                revealControls()
-                return nil
-            case "g":
-                mpv.adjustSubtitleDelay(by: -0.05)
-                return nil
-            case "h":
-                mpv.adjustSubtitleDelay(by: 0.05)
-                return nil
-            case "l":
-                mpv.toggleABLoop()
                 return nil
             case ".":
                 mpv.frameStepForward()
@@ -554,12 +766,39 @@ struct PlayerWindowView: View {
                 return event
             }
         }
+
+        keyUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { event in
+            guard event.keyCode == 49, spaceHold.isDown else { return event }
+            spaceHold.holdWorkItem?.cancel()
+            spaceHold.holdWorkItem = nil
+            let wasBoost = spaceHold.didBoost
+            let restorePause = spaceHold.wasPausedBeforeHold
+            spaceHold.isDown = false
+            spaceHold.didBoost = false
+            spaceHold.wasPausedBeforeHold = false
+
+            if wasBoost {
+                mpv.endTemporarySpeedBoost()
+                if restorePause {
+                    mpv.setPaused(true)
+                }
+            } else {
+                mpv.togglePlayPause()
+                revealControls()
+            }
+            return nil
+        }
     }
 
     private func removeKeyboardMonitor() {
+        releaseSpaceHoldIfNeeded()
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
+        }
+        if let monitor = keyUpMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyUpMonitor = nil
         }
     }
 
@@ -597,7 +836,7 @@ struct PlayerWindowView: View {
         revealController.hideWorkItem?.cancel()
         guard !showInspector && !showQueue else { return }
         let work = DispatchWorkItem {
-            if !mpv.isPaused && !showInspector && !showQueue {
+            if !showInspector && !showQueue {
                 showControls = false
                 if NSApp.isActive {
                     NSCursor.setHiddenUntilMouseMoves(true)

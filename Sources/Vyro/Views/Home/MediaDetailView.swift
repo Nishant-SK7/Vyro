@@ -291,38 +291,38 @@ struct MediaDetailView: View {
                         playResumeButton
 
                         HStack(spacing: 10) {
-                            detailCircleButton(
+                            DetailCircleActionButton(
                                 icon: isWatched ? "eye.fill" : "eye",
                                 active: isWatched,
-                                help: isWatched ? "Mark as Unwatched" : "Mark as Watched"
+                                label: isWatched ? "Unwatched" : "Watched"
                             ) {
                                 appState.toggleWatched(path: activeMediaItem.path, title: activeMediaItem.title, watched: !isWatched)
                             }
-                            detailCircleButton(
+                            DetailCircleActionButton(
                                 icon: isFavourite ? "star.fill" : "star",
                                 active: isFavourite,
-                                help: isFavourite ? "Remove Favourite" : "Add to Favourites"
+                                label: isFavourite ? "Unstar" : "Star"
                             ) {
                                 appState.toggleFavourite(key: liveEntry.id)
                             }
-                            detailCircleButton(
+                            DetailCircleActionButton(
                                 icon: "gobackward",
                                 active: false,
-                                help: "Play from Beginning"
+                                label: "Restart"
                             ) {
                                 appState.openMediaItem(activeMediaItem, queue: liveEntry.orderedMediaItems, startFromBeginning: true)
                             }
-                            detailCircleButton(
+                            DetailCircleActionButton(
                                 icon: "arrow.clockwise",
                                 active: metadataService.isSyncing,
-                                help: "Refresh Metadata"
+                                label: "Refresh"
                             ) {
                                 metadataService.refreshItem(activeMediaItem)
                             }
-                            detailCircleButton(
+                            DetailCircleActionButton(
                                 icon: "folder",
                                 active: false,
-                                help: "Show in Finder"
+                                label: "Show in Folder"
                             ) {
                                 NSWorkspace.shared.activateFileViewerSelecting([activeMediaItem.url])
                             }
@@ -406,20 +406,59 @@ struct MediaDetailView: View {
         .buttonStyle(.plain)
     }
 
-    private func detailCircleButton(icon: String, active: Bool, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(active ? VyroTheme.accent : .white.opacity(0.9))
-                .frame(width: 40, height: 40)
-                .background(
-                    Circle()
-                        .fill(Color.white.opacity(active ? 0.22 : 0.12))
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
-                )
+    private struct DetailCircleActionButton: View {
+        let icon: String
+        let active: Bool
+        let label: String
+        let action: () -> Void
+        @State private var isHovered = false
+
+        var body: some View {
+            Button(action: action) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(active ? VyroTheme.accent : .white.opacity(isHovered ? 1.0 : 0.9))
+                    .frame(width: 40, height: 40)
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(active ? (isHovered ? 0.28 : 0.22) : (isHovered ? 0.20 : 0.12)))
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.white.opacity(isHovered ? 0.30 : 0.18), lineWidth: 1)
+                            )
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.14)) {
+                    isHovered = hovering
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if isHovered {
+                    Text(label)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .fixedSize()
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.black.opacity(0.82))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8)
+                                )
+                        )
+                        .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+                        .offset(y: 28)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
+                }
+            }
+            .zIndex(isHovered ? 10 : 0)
         }
-        .buttonStyle(.plain)
-        .help(help)
     }
 
     private var metadataBadgesRow: some View {

@@ -80,6 +80,7 @@ public final class MetadataService: ObservableObject {
     private var pendingItems: [MediaItem] = []
     private var activeTask: Task<Void, Never>?
     private var inFlightPaths = Set<String>()
+    private var castUpgradeAttemptedIDs = Set<String>()
 
     public init(database: VyroDatabase?) {
         self.database = database
@@ -155,6 +156,16 @@ public final class MetadataService: ObservableObject {
             if inFlightPaths.contains(item.path) { continue }
             if !force, let link = links[item.path], let existing = metadataByID[link.metadataID] {
                 if existing.status == .matched {
+                    // Auto-upgrade legacy Cinemeta movie entries whose cast has no portraits yet.
+                    if existing.provider == .cinemeta,
+                       existing.kind == .movie,
+                       !castUpgradeAttemptedIDs.contains(existing.id) {
+                        let cachedCast = castByMetadataID[existing.id] ?? []
+                        if cachedCast.isEmpty || cachedCast.allSatisfy({ $0.profileLocalPath == nil }) {
+                            castUpgradeAttemptedIDs.insert(existing.id)
+                            toQueue.append(item)
+                        }
+                    }
                     continue
                 }
                 // Automatically retry legacy iTunes notFound entries now that Cinemeta/IMDb is enabled!
@@ -456,18 +467,27 @@ public final class MetadataService: ObservableObject {
         async let posterFetch = downloadImage(urlString: posterURL, bucket: "posters", key: "\(metaID)_poster")
         async let backdropFetch = downloadImage(urlString: backdropURL, bucket: "backdrops", key: "\(metaID)_backdrop")
         async let logoFetch = downloadImage(urlString: logoURL, bucket: "logos", key: "\(metaID)_logo")
+        async let wikidataCastFetch = fetchWikidataMovieCast(imdbID: imdbID, metaID: metaID)
 
         let posterLocal = await posterFetch
         let backdropLocal = await backdropFetch
         let logoLocal = await logoFetch
+        let wikidataCast = await wikidataCastFetch
 
-        var castRecords: [MediaCastRecord] = []
-        for (idx, director) in (meta.director ?? []).prefix(3).enumerated() {
-            castRecords.append(MediaCastRecord(metadataID: metaID, name: director, role: "Director", isCrew: true, sortOrder: idx))
+        var castRecords: [MediaCastRecord]
+        if !wikidataCast.isEmpty {
+            castRecords = wikidataCast
+        } else {
+            castRecords = []
+            for (idx, director) in (meta.director ?? []).prefix(3).enumerated() {
+                castRecords.append(MediaCastRecord(metadataID: metaID, name: director, role: "Director", isCrew: true, sortOrder: idx))
+            }
+            for (idx, actor) in (meta.cast ?? []).prefix(20).enumerated() {
+                castRecords.append(MediaCastRecord(metadataID: metaID, name: actor, role: "", isCrew: false, sortOrder: idx))
+            }
         }
-        for (idx, actor) in (meta.cast ?? []).prefix(16).enumerated() {
-            castRecords.append(MediaCastRecord(metadataID: metaID, name: actor, role: "", isCrew: false, sortOrder: idx))
-        }
+        // Fill any missing actor/director portraits using TVMaze's free People search.
+        castRecords = await fillMissingCastPortraits(castRecords)
 
         let parsedYear = meta.year.flatMap { Int($0.prefix(4)) } ?? parsed.year
         let runtimeMin = meta.runtime.flatMap { Int($0.filter(\.isNumber)) }
@@ -493,6 +513,159 @@ public final class MetadataService: ObservableObject {
             logoLocalPath: logoLocal
         )
         return FetchResult(record: record, episodes: [], cast: castRecords)
+    }
+
+    private func fetchWikidataMovieCast(imdbID: String, metaID: String) async -> [MediaCastRecord] {
+        let sparql = """
+        SELECT ?personLabel ?isDir ?charLabel ?img WHERE {
+          ?film wdt:P345 "\(imdbID)".
+          { ?film wdt:P57 ?person. BIND(1 AS ?isDir) }
+          UNION
+          { ?film p:P161 ?stmt. ?stmt ps:P161 ?person. BIND(0 AS ?isDir) OPTIONAL { ?stmt pq:P453 ?char. } }
+          UNION
+          { ?film p:P725 ?stmt. ?stmt ps:P725 ?person. BIND(0 AS ?isDir) OPTIONAL { ?stmt pq:P453 ?char. } }
+          OPTIONAL { ?person wdt:P18 ?img. }
+          SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+        } LIMIT 80
+        """
+        var comps = URLComponents(string: "https://query.wikidata.org/sparql")!
+        comps.queryItems = [URLQueryItem(name: "query", value: sparql)]
+        guard let url = comps.url else { return [] }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.setValue("application/sparql-results+json", forHTTPHeaderField: "Accept")
+        req.setValue("VyroPlayer/0.1 (macOS; offline-metadata-cache)", forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(WikidataSPARQLResponse.self, from: data) else {
+            return []
+        }
+
+        struct Candidate {
+            let name: String
+            let isCrew: Bool
+            var role: String
+            var imageURL: String?
+        }
+
+        func isRawQID(_ s: String) -> Bool {
+            s.hasPrefix("Q") && s.count > 1 && s.dropFirst().allSatisfy(\.isNumber)
+        }
+
+        var seenIndex: [String: Int] = [:]
+        var candidates: [Candidate] = []
+
+        for row in decoded.results.bindings {
+            let rawName = row.personLabel?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawName.isEmpty, !isRawQID(rawName) else { continue }
+            let isDir = (row.isDir?.value == "1")
+            let rawChar = row.charLabel?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let role = isDir ? "Director" : (isRawQID(rawChar) ? "" : rawChar)
+            let img = normalizedWikimediaThumbnailURL(row.img?.value)
+            let dedupKey = "\(isDir ? "d" : "c"):\(rawName.lowercased())"
+
+            if let idx = seenIndex[dedupKey] {
+                if candidates[idx].role.isEmpty && !role.isEmpty { candidates[idx].role = role }
+                if candidates[idx].imageURL == nil && img != nil { candidates[idx].imageURL = img }
+            } else {
+                seenIndex[dedupKey] = candidates.count
+                candidates.append(Candidate(name: rawName, isCrew: isDir, role: role, imageURL: img))
+            }
+        }
+
+        let directors = Array(candidates.filter(\.isCrew).prefix(3))
+        let cast = Array(candidates.filter { !$0.isCrew }.prefix(24))
+        let ordered = directors + cast
+        guard !ordered.isEmpty else { return [] }
+
+        let indexedResults = await withTaskGroup(of: (Int, MediaCastRecord).self) { group in
+            for (idx, person) in ordered.enumerated() {
+                let crewCount = directors.count
+                let sortOrder = person.isCrew ? idx : (idx - crewCount)
+                group.addTask { [self] in
+                    let portraitKey = "wd_p_\(person.name.lowercased())"
+                    let localPath = await self.downloadImage(
+                        urlString: person.imageURL,
+                        bucket: "cast",
+                        key: portraitKey
+                    )
+                    let rec = MediaCastRecord(
+                        metadataID: metaID,
+                        name: person.name,
+                        role: person.role,
+                        isCrew: person.isCrew,
+                        profileLocalPath: localPath,
+                        sortOrder: sortOrder
+                    )
+                    return (idx, rec)
+                }
+            }
+            var pairs: [(Int, MediaCastRecord)] = []
+            for await pair in group { pairs.append(pair) }
+            return pairs.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        return indexedResults
+    }
+
+    private func normalizedWikimediaThumbnailURL(_ raw: String?) -> String? {
+        guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+        if s.hasPrefix("http://commons.wikimedia.org/") {
+            s = "https://" + s.dropFirst("http://".count)
+        }
+        if s.contains("commons.wikimedia.org/wiki/Special:FilePath/") && !s.contains("width=") {
+            s += s.contains("?") ? "&width=240" : "?width=240"
+        }
+        return s
+    }
+
+    private func fillMissingCastPortraits(_ cast: [MediaCastRecord]) async -> [MediaCastRecord] {
+        let missingIndices = cast.indices.filter { cast[$0].profileLocalPath == nil }.prefix(12)
+        guard !missingIndices.isEmpty else { return cast }
+
+        var updated = cast
+        let fetched = await withTaskGroup(of: (Int, String?).self) { group in
+            for idx in missingIndices {
+                let name = cast[idx].name
+                group.addTask { [self] in
+                    guard var comps = URLComponents(string: "https://api.tvmaze.com/search/people") else {
+                        return (idx, nil)
+                    }
+                    comps.queryItems = [URLQueryItem(name: "q", value: name)]
+                    guard let url = comps.url,
+                          let (data, response) = try? await self.session.data(from: url),
+                          let http = response as? HTTPURLResponse,
+                          (200...299).contains(http.statusCode),
+                          let hits = try? JSONDecoder().decode([TVMazePersonSearchHit].self, from: data),
+                          let match = hits.first(where: { $0.person.name.caseInsensitiveCompare(name) == .orderedSame }) ?? hits.first,
+                          let imgURL = match.person.image?.medium ?? match.person.image?.original else {
+                        return (idx, nil)
+                    }
+                    let local = await self.downloadImage(urlString: imgURL, bucket: "cast", key: "tvmaze_p_\(match.person.id)")
+                    return (idx, local)
+                }
+            }
+            var pairs: [(Int, String?)] = []
+            for await pair in group { pairs.append(pair) }
+            return pairs
+        }
+
+        for (idx, path) in fetched {
+            if let path {
+                let old = updated[idx]
+                updated[idx] = MediaCastRecord(
+                    metadataID: old.metadataID,
+                    name: old.name,
+                    role: old.role,
+                    isCrew: old.isCrew,
+                    profileLocalPath: path,
+                    sortOrder: old.sortOrder
+                )
+            }
+        }
+        return updated
     }
 
     private func searchIMDbSuggestion(query: String, expectedYear: Int?, isMovie: Bool) async throws -> String? {
@@ -976,7 +1149,10 @@ public final class MetadataService: ObservableObject {
         }
 
         do {
-            let (data, response) = try await session.data(from: url)
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 12
+            req.setValue("VyroPlayer/0.1 (macOS; offline-metadata-cache)", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await session.data(for: req)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), data.count > 128 else {
                 return nil
             }
@@ -1351,4 +1527,27 @@ private struct CinemetaMeta: Decodable {
     let poster: String?
     let background: String?
     let logo: String?
+}
+
+private struct TVMazePersonSearchHit: Decodable {
+    let person: TVMazePerson
+}
+
+private struct WikidataSPARQLResponse: Decodable {
+    let results: WikidataSPARQLResults
+}
+
+private struct WikidataSPARQLResults: Decodable {
+    let bindings: [WikidataSPARQLBinding]
+}
+
+private struct WikidataSPARQLBinding: Decodable {
+    let personLabel: WikidataValue?
+    let isDir: WikidataValue?
+    let charLabel: WikidataValue?
+    let img: WikidataValue?
+}
+
+private struct WikidataValue: Decodable {
+    let value: String
 }

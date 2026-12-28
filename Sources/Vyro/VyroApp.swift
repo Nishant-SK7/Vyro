@@ -114,6 +114,11 @@ struct VyroApp: App {
                 }
                 .keyboardShortcut("s", modifiers: [.command, .option])
 
+                Button(appState.mpv.isRecording ? "Stop Recording" : "Record Playback") {
+                    appState.mpv.toggleRecording()
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+
                 Button("Toggle A-B Loop") {
                     appState.mpv.toggleABLoop()
                 }

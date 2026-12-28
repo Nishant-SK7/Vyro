@@ -19,17 +19,24 @@ struct HomeView: View {
     }
 
     private var upNextEntries: [LibraryEntry] {
-        // Prioritise entries with in-progress playback, then most recently modified items.
-        let inProgress = allGroupedEntries.filter { entry in
-            entry.orderedMediaItems.contains { pathItem in
-                guard let st = statesByPath[pathItem.path] else { return false }
-                return !st.hasBeenWatched && st.progress > 0.01
+        // Keep in-progress items pinned first (most recently played), then show the rest of the scanned library
+        // so movies and series always stay visible on the top banner shelf.
+        let inProgress = allGroupedEntries
+            .filter { entry in
+                entry.orderedMediaItems.contains { pathItem in
+                    guard let st = statesByPath[pathItem.path] else { return false }
+                    return !st.hasBeenWatched && st.progress > 0.01
+                }
             }
-        }
-        if !inProgress.isEmpty {
-            return Array(inProgress.prefix(8))
-        }
-        return Array(allGroupedEntries.prefix(6))
+            .sorted { lhs, rhs in
+                let lt = lhs.orderedMediaItems.compactMap { statesByPath[$0.path]?.updatedAt }.max() ?? .distantPast
+                let rt = rhs.orderedMediaItems.compactMap { statesByPath[$0.path]?.updatedAt }.max() ?? .distantPast
+                return lt > rt
+            }
+
+        let inProgressIDs = Set(inProgress.map(\.id))
+        let remaining = allGroupedEntries.filter { !inProgressIDs.contains($0.id) }
+        return Array((inProgress + remaining).prefix(12))
     }
 
     private var posterEntries: [LibraryEntry] {

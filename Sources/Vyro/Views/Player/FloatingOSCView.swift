@@ -297,6 +297,7 @@ struct VyroPillSlider: View {
     var chapterPositions: [Double] = []
     var previewMediaPath: String? = nil
     var duration: Double = 0
+    var previewVerticalOffset: CGFloat = 102
     var dragLock: OSCDragLock? = nil
     var onEditingChanged: ((Bool) -> Void)?
 
@@ -305,6 +306,7 @@ struct VyroPillSlider: View {
     @State private var hoverFraction: Double = 0
     @State private var hoverTime: Double = 0
     @State private var previewImage: NSImage?
+    @State private var lastPreviewBucket: Int = -1
     @State private var previewTask: Task<Void, Never>?
 
     var body: some View {
@@ -375,7 +377,7 @@ struct VyroPillSlider: View {
                         .shadow(color: .black.opacity(0.5), radius: 14, x: 0, y: 6)
                     }
                     .frame(width: previewW)
-                    .offset(x: clampedX, y: -(previewH / 2) - 40)
+                    .offset(x: clampedX, y: -(previewH / 2) - previewVerticalOffset)
                     .allowsHitTesting(false)
                     .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
                 }
@@ -392,6 +394,7 @@ struct VyroPillSlider: View {
                     schedulePreviewFetch(time: hoverTime)
                 case .ended:
                     isHovering = false
+                    lastPreviewBucket = -1
                     previewTask?.cancel()
                 }
             }
@@ -423,21 +426,55 @@ struct VyroPillSlider: View {
         .frame(height: 28)
         .onDisappear {
             previewTask?.cancel()
+            previewTask = nil
+            lastPreviewBucket = -1
             if isDragging {
                 dragLock?.isSliderActive = false
+            }
+        }
+        .onChange(of: previewMediaPath) { _, newPath in
+            // Reset preview state immediately when switching between episodes or movies.
+            previewTask?.cancel()
+            previewTask = nil
+            previewImage = nil
+            lastPreviewBucket = -1
+            if let newPath, !newPath.isEmpty, !newPath.contains("://") {
+                TimelinePreviewService.shared.prepareStoryboard(for: newPath)
+            }
+        }
+        .onAppear {
+            if let path = previewMediaPath, !path.isEmpty, !path.contains("://") {
+                TimelinePreviewService.shared.prepareStoryboard(for: path)
             }
         }
     }
 
     private func schedulePreviewFetch(time: Double) {
         guard let path = previewMediaPath, !path.isEmpty, !path.contains("://") else { return }
+        let bucket = TimelinePreviewService.bucket(for: time)
+
+        // 1. Instant 0ms hit from storyboard or RAM cache — updates on every single frame!
+        if let cached = TimelinePreviewService.shared.cachedFrame(for: path, at: time) {
+            if previewImage !== cached {
+                previewImage = cached
+            }
+            lastPreviewBucket = bucket
+            return
+        }
+
+        // 2. While storyboard is still building, never cancel an active seek for the same 2s bucket.
+        if bucket == lastPreviewBucket && previewTask != nil {
+            return
+        }
+        lastPreviewBucket = bucket
         previewTask?.cancel()
         previewTask = Task {
-            try? await Task.sleep(nanoseconds: 65_000_000)
-            guard !Task.isCancelled else { return }
             let img = await TimelinePreviewService.shared.previewFrame(for: path, at: time)
-            guard !Task.isCancelled, let img else { return }
             await MainActor.run {
+                if self.lastPreviewBucket == bucket {
+                    self.previewTask = nil
+                }
+                guard !Task.isCancelled, let img, self.lastPreviewBucket == bucket else { return }
                 self.previewImage = img
             }
         }
@@ -481,6 +518,7 @@ private struct TimelineBarView: View {
                 chapterPositions: mpv.chapters.map { $0.time },
                 previewMediaPath: mpv.currentPath,
                 duration: mpv.duration,
+                previewVerticalOffset: isCompact ? 134 : 102,
                 dragLock: dragLock,
                 onEditingChanged: { editing in
                     if editing {

@@ -18,8 +18,9 @@ public enum MediaInfoService {
                 url.path
             ]
             let pipe = Pipe()
+            process.standardInput = FileHandle.nullDevice
             process.standardOutput = pipe
-            process.standardError = Pipe()
+            process.standardError = FileHandle.nullDevice
             do {
                 try process.run()
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()

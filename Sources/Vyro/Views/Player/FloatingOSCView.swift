@@ -11,6 +11,24 @@ final class OSCDragLock {
     var blockedCurrentDrag = false
 }
 
+/// Reports the gear icon's horizontal center in `"vyro.player.area"` coordinates.
+struct OSCGearMidXKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+/// Reports the floating OSC pill's top edge (`minY`) in `"vyro.player.area"` coordinates.
+struct OSCPillTopYKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
 /// Liquid Glass floating pill On-Screen Controller matching the user's reference screenshot:
 /// Top row: Volume icon + capsule slider | Prev, Rewind, Play/Pause, Forward, Next | Gear, PiP, Fullscreen
 /// Bottom row: Elapsed timestamp | Full-width seekbar with chapter ticks | Remaining/Total timestamp
@@ -100,13 +118,21 @@ struct FloatingOSCView: View {
                             width: 32,
                             height: 32,
                             tint: showInspector ? VyroTheme.accent : .white.opacity(0.92),
-                            helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass"
+                            helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass (⌘S)"
                         ) {
                             withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
                                 showQueue = false
                                 showInspector.toggle()
                             }
                         }
+                        .background(
+                            GeometryReader { g in
+                                Color.clear.preference(
+                                    key: OSCGearMidXKey.self,
+                                    value: g.frame(in: .named("vyro.player.area")).midX
+                                )
+                            }
+                        )
 
                         OSCIconButton(
                             symbol: appState.isFloatingMiniPlayer ? "pip.exit" : "pip.enter",
@@ -215,13 +241,21 @@ struct FloatingOSCView: View {
                             width: 36,
                             height: 36,
                             tint: showInspector ? VyroTheme.accent : .white.opacity(0.92),
-                            helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass"
+                            helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass (⌘S)"
                         ) {
                             withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
                                 showQueue = false
                                 showInspector.toggle()
                             }
                         }
+                        .background(
+                            GeometryReader { g in
+                                Color.clear.preference(
+                                    key: OSCGearMidXKey.self,
+                                    value: g.frame(in: .named("vyro.player.area")).midX
+                                )
+                            }
+                        )
 
                         OSCIconButton(
                             symbol: appState.isFloatingMiniPlayer ? "pip.exit" : "pip.enter",
@@ -279,6 +313,14 @@ struct FloatingOSCView: View {
         .padding(.vertical, isCompact ? 10 : 13)
         .frame(maxWidth: min(790, max(280, availableWidth - (isCompact ? 20 : 56))))
         .vyroGlass(glassSettings)
+        .background(
+            GeometryReader { g in
+                Color.clear.preference(
+                    key: OSCPillTopYKey.self,
+                    value: g.frame(in: .named("vyro.player.area")).minY
+                )
+            }
+        )
     }
 
     private var volumeIconName: String {

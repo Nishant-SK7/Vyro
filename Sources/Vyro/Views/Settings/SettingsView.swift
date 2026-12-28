@@ -12,6 +12,7 @@ struct SettingsView: View {
     @EnvironmentObject private var metadataService: MetadataService
 
     @State private var selectedSection: SettingsSection = .folders
+    @State private var isSidebarCollapsed = false
     @State private var searchText = ""
     @State private var mpvConfText = ""
     @State private var tmdbKeyInput = ""
@@ -50,19 +51,13 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            VStack(spacing: 8) {
-                TextField("Search settings…", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal, 10)
-                    .padding(.top, 8)
-                List(visibleSections, selection: $selectedSection) { section in
-                    Label(section.rawValue, systemImage: section.icon)
-                        .tag(section)
-                }
-            }
-            .navigationSplitViewColumnWidth(220)
-        } detail: {
+        HStack(spacing: 0) {
+            settingsSidebar
+
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(width: 1)
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text(selectedSection.rawValue)
@@ -83,12 +78,91 @@ struct SettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 2)))
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(red: 0.12, green: 0.12, blue: 0.13))
         }
         .onAppear {
             loadMPVConf()
             tmdbKeyInput = MetadataKeychain.read(account: MetadataKeychain.tmdbKeyAccount)
             omdbKeyInput = MetadataKeychain.read(account: MetadataKeychain.omdbKeyAccount)
         }
+    }
+
+    private var settingsSidebar: some View {
+        VStack(alignment: isSidebarCollapsed ? .center : .leading, spacing: 8) {
+            HStack {
+                if isSidebarCollapsed {
+                    Spacer(minLength: 0)
+                }
+                Button {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+                        isSidebarCollapsed.toggle()
+                    }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 26)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.001)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar to Icons")
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 8)
+            .padding(.leading, isSidebarCollapsed ? 0 : 14)
+            .padding(.trailing, isSidebarCollapsed ? 0 : 8)
+
+            if !isSidebarCollapsed {
+                TextField("Search settings…", text: $searchText)
+                    .textFieldStyle(.roundedBorder)
+                    .padding(.horizontal, 10)
+                    .transition(.opacity)
+            }
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 4) {
+                    ForEach(visibleSections) { section in
+                        let selected = (selectedSection == section)
+                        Button {
+                            selectedSection = section
+                        } label: {
+                            HStack(spacing: isSidebarCollapsed ? 0 : 9) {
+                                Image(systemName: section.icon)
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(selected ? .white : Color.accentColor)
+                                    .frame(width: 20, alignment: .center)
+
+                                if !isSidebarCollapsed {
+                                    Text(section.rawValue)
+                                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                            .padding(.horizontal, isSidebarCollapsed ? 0 : 10)
+                            .frame(maxWidth: isSidebarCollapsed ? 38 : .infinity, minHeight: 32)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(selected ? Color.accentColor.opacity(isSidebarCollapsed ? 0.90 : 0.85) : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(isSidebarCollapsed ? section.rawValue : "")
+                    }
+                }
+                .padding(.horizontal, isSidebarCollapsed ? 0 : 8)
+                .padding(.top, 4)
+            }
+        }
+        .padding(.bottom, 10)
+        .frame(width: isSidebarCollapsed ? 58 : 224)
+        .frame(maxHeight: .infinity)
+        .background(Color(red: 0.16, green: 0.16, blue: 0.17))
+        .clipped()
     }
 
     private var metadataSection: some View {
@@ -286,30 +360,107 @@ struct SettingsView: View {
     }
 
     private var shortcutsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            shortcutRow("Space", "Play / Pause")
-            shortcutRow("⌘O", "Open Single File (temp grant)")
-            shortcutRow("⇧⌘O", "Add Allowed Folder (read-only)")
-            shortcutRow("⌘U", "Open Stream URL")
-            shortcutRow("[ / ] / =", "Speed -0.1× / +0.1× / Reset 1.0×")
-            shortcutRow("G / H", "Subtitle Delay -50ms / +50ms")
-            shortcutRow("L", "Cycle A-B Loop (A → B → Clear)")
-            shortcutRow("⌘B", "Save Bookmark at current timestamp")
-            shortcutRow("⌘⌥S", "Save Snapshot to Desktop")
+        VStack(alignment: .leading, spacing: 20) {
+            shortcutGroup("Playback & Navigation", items: [
+                ("Space", "Play / Pause (tap)"),
+                ("Hold Space", "Temporary 2× speed boost (release to return)"),
+                ("⌘F / ⌃⌘F / F", "Toggle fullscreen"),
+                ("Esc", "Close popover, exit fullscreen, or return Home"),
+                ("Double-click bar", "Toggle window Fill (Home & Player)"),
+                ("← / →", "Short jump (-10s / +10s)"),
+                ("⇧ ← / ⇧ →", "Fine exact jump (-1s / +1s)"),
+                ("⌃⌘ ← / ⌃⌘ →", "Very short jump (-3s / +3s)"),
+                ("⌥ ← / ⌥ →", "Seek -30s / +30s"),
+                ("⌘⇧ ← / ⌘⇧ →", "Medium jump (-1m / +1m)"),
+                ("⌘⌥⇧ ← / →", "Long jump (-5m / +5m)"),
+                ("E / .", "Next frame (step forward)"),
+                (",", "Previous frame (step backward)"),
+                ("I", "Show elapsed time / position OSD"),
+                ("+ / - / =", "Speed +0.1× / -0.1× / Reset 1.0× (numpad too)"),
+                ("[ / ]", "Speed -0.1× / +0.1×")
+            ])
+
+            shortcutGroup("Audio & Subtitles", items: [
+                ("↑ / ↓", "Volume +5% / -5%"),
+                ("M", "Mute / Unmute"),
+                ("L", "Cycle audio track"),
+                ("S", "Cycle subtitle track"),
+                ("⇧S", "Toggle subtitles on / off"),
+                ("J / H", "Subtitle delay +50ms / -50ms")
+            ])
+
+            shortcutGroup("Video Adjustments", items: [
+                ("A", "Cycle aspect ratio"),
+                ("C", "Cycle cropping ratio"),
+                ("D", "Toggle deinterlacing"),
+                ("Z", "Cycle zoom mode (100%–200%)"),
+                ("⌘⌥S", "Save snapshot to Desktop"),
+                ("⌘⇧R", "Start / stop recording playback")
+            ])
+
+            shortcutGroup("Chapters, Queue & Playlist", items: [
+                ("⌘→ / ⌘←", "Next / previous track in queue"),
+                ("⌃N / ⌃P", "Next / previous title in queue"),
+                ("⌃D / ⌃U", "Next / previous chapter"),
+                ("⌘Z", "Toggle shuffle / random"),
+                ("⇧L", "Cycle repeat mode (Off → All → One)"),
+                ("⌃M", "Open disc menu (shows unsupported notice)")
+            ])
+
+            shortcutGroup("App, Controls & Files", items: [
+                ("⌘S", "Toggle player Settings popover"),
+                ("⌘O", "Open single file (temp grant)"),
+                ("⇧⌘O", "Add allowed folder (read-only)"),
+                ("⌘U", "Open stream URL"),
+                ("⌘B", "Save bookmark at current timestamp")
+            ])
+
+            Text("A-B Loop is also available in the Playback menu bar and the player Inspector.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
+        }
+    }
+
+    private func shortcutGroup(_ title: String, items: [(String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.bottom, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                    shortcutRow(item.0, item.1)
+                    if idx < items.count - 1 {
+                        Divider().opacity(0.18)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.white.opacity(0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    )
+            )
         }
     }
 
     private func shortcutRow(_ keys: String, _ desc: String) -> some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(keys)
-                .font(.system(.body, design: .monospaced).weight(.semibold))
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(VyroTheme.accent)
-                .frame(width: 120, alignment: .leading)
+                .frame(width: 148, alignment: .leading)
             Text(desc)
+                .font(.system(size: 13))
                 .foregroundStyle(.primary)
             Spacer()
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 5)
     }
 
     private var advancedSection: some View {

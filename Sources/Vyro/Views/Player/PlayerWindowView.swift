@@ -65,6 +65,8 @@ struct PlayerWindowView: View {
     @State private var showControls = true
     @State private var showInspector = false
     @State private var showQueue = false
+    @State private var oscGearMidX: CGFloat = 0
+    @State private var oscPillTopY: CGFloat = 0
     @State private var revealController = RevealController()
     @State private var spaceHold = SpaceHoldController()
     @State private var zoomInterceptor = ZoomButtonInterceptor()
@@ -333,8 +335,19 @@ struct PlayerWindowView: View {
                     .tint(.white)
             }
 
-            // 6. Click-outside dismiss scrim + Floating Inspector Popover
+            // 6. Click-outside dismiss scrim + Floating Inspector Popover (anchored directly above the gear icon)
             if showInspector {
+                let popoverWidth: CGFloat = 400
+                let fallbackGearX = min(geo.size.width - 60, (geo.size.width + min(790, geo.size.width - 56)) * 0.5 - 125)
+                let anchorX = oscGearMidX > 0 ? oscGearMidX : fallbackGearX
+                let clampedLeading = min(
+                    max(12, anchorX - popoverWidth * 0.5),
+                    max(12, geo.size.width - popoverWidth - 12)
+                )
+                let bottomGap: CGFloat = oscPillTopY > 0
+                    ? max(16, geo.size.height - oscPillTopY + 14)
+                    : (isCompact ? 162 : 138)
+
                 Color.black.opacity(0.001)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
@@ -346,21 +359,21 @@ struct PlayerWindowView: View {
 
                 VStack {
                     Spacer()
-                    HStack {
-                        if !isCompact {
-                            Spacer()
+                    HStack(spacing: 0) {
+                        if isCompact {
+                            Spacer(minLength: 0)
                         }
                         DraggableInspectorHost(
                             glassSettings: glassSettings,
                             resetKey: mpv.currentPath,
-                            maxScrollHeight: max(180, min(330, geo.size.height - (isCompact ? 310 : 285)))
+                            maxScrollHeight: max(180, min(330, geo.size.height - bottomGap - 140))
                         )
-                        .padding(.horizontal, isCompact ? 10 : 0)
-                        .padding(.trailing, isCompact ? 0 : 28)
-                        .padding(.bottom, isCompact ? 162 : 138)
+                        .padding(.leading, isCompact ? 0 : clampedLeading)
+                        .padding(.bottom, bottomGap)
+                        Spacer(minLength: 0)
                     }
                 }
-                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)))
                 .zIndex(20)
             }
 
@@ -427,6 +440,17 @@ struct PlayerWindowView: View {
                 .zIndex(25)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+            }
+            .coordinateSpace(name: "vyro.player.area")
+            .onPreferenceChange(OSCGearMidXKey.self) { value in
+                if value > 0 && abs(value - oscGearMidX) > 0.5 {
+                    oscGearMidX = value
+                }
+            }
+            .onPreferenceChange(OSCPillTopYKey.self) { value in
+                if value > 0 && abs(value - oscPillTopY) > 0.5 {
+                    oscPillTopY = value
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -531,6 +555,16 @@ struct PlayerWindowView: View {
             // Fullscreen: Command + F or Control + Command + F
             if (flags == [.command] || flags == [.command, .control]) && event.keyCode == 3 {
                 toggleFullscreen()
+                return nil
+            }
+
+            // Settings / Inspector popover: Command + S (Option + Command + S stays Snapshot)
+            if flags == [.command] && event.keyCode == 1 {
+                withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                    showQueue = false
+                    showInspector.toggle()
+                }
+                revealControls()
                 return nil
             }
 
@@ -648,8 +682,10 @@ struct PlayerWindowView: View {
                 }() {
                     toggleFullscreen()
                     return nil
+                } else {
+                    appState.closePlayer()
+                    return nil
                 }
-                return event
             case 69: // Numpad +
                 mpv.setSpeed(mpv.speed + 0.1)
                 revealControls()

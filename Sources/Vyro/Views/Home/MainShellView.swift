@@ -8,6 +8,7 @@ struct MainShellView: View {
     @EnvironmentObject private var glassSettings: GlassSettings
     @EnvironmentObject private var library: MediaLibraryService
     @State private var isDropTargeted = false
+    @State private var isSidebarCollapsed = false
     @State private var titleBarDoubleClickMonitor: Any?
     @State private var detailEscapeMonitor: Any?
     @State private var preFillFrame: NSRect?
@@ -15,9 +16,10 @@ struct MainShellView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // Left Infuse-style translucent sidebar
+            // Left Infuse-style translucent sidebar (collapses cleanly to icons-only rail)
             sidebar
-                .frame(width: 232)
+                .frame(width: isSidebarCollapsed ? 68 : 232)
+                .clipped()
 
             // Main content area (keeps Home mounted underneath for smooth push/pop sliding & preserved scroll)
             ZStack(alignment: .topTrailing) {
@@ -142,42 +144,93 @@ struct MainShellView: View {
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: isSidebarCollapsed ? .center : .leading, spacing: 12) {
             Spacer().frame(height: 28)
 
-            // Search capsule
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13))
-                    .foregroundStyle(VyroTheme.textTertiary)
-                TextField("Search", text: $appState.searchQuery)
-                    .textFieldStyle(.plain)
-                    .focusEffectDisabled()
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white)
-                if !appState.searchQuery.isEmpty {
-                    Button {
-                        appState.searchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(VyroTheme.textTertiary)
-                    }
-                    .buttonStyle(.plain)
+            // Sidebar collapse toggle (left-aligned when expanded, centered on the icon rail when collapsed)
+            HStack {
+                if isSidebarCollapsed {
+                    Spacer(minLength: 0)
                 }
+                Button {
+                    withAnimation(glassSettings.animation(.spring(response: 0.26, dampingFraction: 0.88))) {
+                        isSidebarCollapsed.toggle()
+                    }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(VyroTheme.textSecondary)
+                        .frame(width: 30, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.white.opacity(0.001))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar to Icons")
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(
-                Capsule()
-                    .fill(Color.white.opacity(0.08))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
-            )
-            .padding(.horizontal, 14)
+            .padding(.leading, isSidebarCollapsed ? 0 : 14)
+            .padding(.trailing, isSidebarCollapsed ? 0 : 10)
+
+            // Search capsule (collapses to icon button that expands sidebar)
+            if isSidebarCollapsed {
+                Button {
+                    withAnimation(glassSettings.animation(.spring(response: 0.26, dampingFraction: 0.88))) {
+                        isSidebarCollapsed = false
+                    }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(VyroTheme.textSecondary)
+                        .frame(width: 38, height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color.white.opacity(0.08))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Search")
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 13))
+                        .foregroundStyle(VyroTheme.textTertiary)
+                    TextField("Search", text: $appState.searchQuery)
+                        .textFieldStyle(.plain)
+                        .focusEffectDisabled()
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white)
+                    if !appState.searchQuery.isEmpty {
+                        Button {
+                            appState.searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(VyroTheme.textTertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule()
+                        .fill(Color.white.opacity(0.08))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+                )
+                .padding(.horizontal, 14)
+                .transition(.opacity)
+            }
 
             // Scrollable navigation + bottom utility footer so short windows never clip sidebar buttons
             GeometryReader { geo in
                 ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: isSidebarCollapsed ? .center : .leading, spacing: 14) {
                         // Primary navigation items
                         VStack(spacing: 4) {
                             sidebarItem("Home", icon: "play.square.fill", destination: .home)
@@ -186,59 +239,66 @@ struct MainShellView: View {
                             sidebarItem("Playlists", icon: "list.bullet.rectangle", destination: .playlists)
                             sidebarItem("Network", icon: "globe", destination: .network)
                         }
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, isSidebarCollapsed ? 0 : 10)
 
                         Spacer(minLength: 12)
 
                         // Bottom utility actions (clean open-source footer)
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: isSidebarCollapsed ? .center : .leading, spacing: 6) {
                             Button {
                                 appState.showOpenURLSheet = true
                             } label: {
-                                HStack(spacing: 10) {
+                                HStack(spacing: isSidebarCollapsed ? 0 : 10) {
                                     Image(systemName: "link")
                                         .font(.system(size: 13))
                                         .foregroundStyle(VyroTheme.accent)
-                                        .frame(width: 18)
-                                    Text("Open URL…")
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(VyroTheme.textSecondary)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-
-                            if #available(macOS 14.0, *) {
-                                SettingsLink {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "gearshape")
-                                            .font(.system(size: 13))
-                                            .foregroundStyle(VyroTheme.textSecondary)
-                                            .frame(width: 18)
-                                        Text("Settings")
+                                        .frame(width: 20)
+                                    if !isSidebarCollapsed {
+                                        Text("Open URL…")
                                             .font(.system(size: 13, weight: .medium))
                                             .foregroundStyle(VyroTheme.textSecondary)
                                         Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(VyroTheme.textTertiary)
                                     }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 9)
+                                }
+                                .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
+                                .frame(maxWidth: isSidebarCollapsed ? 40 : .infinity, minHeight: 32)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(isSidebarCollapsed ? "Open URL…" : "")
+
+                            if #available(macOS 14.0, *) {
+                                SettingsLink {
+                                    HStack(spacing: isSidebarCollapsed ? 0 : 10) {
+                                        Image(systemName: "gearshape")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(VyroTheme.textSecondary)
+                                            .frame(width: 20)
+                                        if !isSidebarCollapsed {
+                                            Text("Settings")
+                                                .font(.system(size: 13, weight: .medium))
+                                                .foregroundStyle(VyroTheme.textSecondary)
+                                            Spacer()
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 10, weight: .semibold))
+                                                .foregroundStyle(VyroTheme.textTertiary)
+                                        }
+                                    }
+                                    .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
+                                    .frame(maxWidth: isSidebarCollapsed ? 40 : .infinity, minHeight: 34)
                                     .background(
                                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                                             .fill(Color.white.opacity(0.06))
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                .help(isSidebarCollapsed ? "Settings" : "")
                             }
                         }
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
                         .padding(.bottom, 16)
                     }
+                    .frame(width: geo.size.width)
                     .frame(minHeight: geo.size.height, alignment: .top)
                     .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 4, left: 0, bottom: 10, right: 2)))
                 }
@@ -270,21 +330,23 @@ struct MainShellView: View {
                 appState.selectedDestination = destination
             }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: isSidebarCollapsed ? 0 : 10) {
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(VyroTheme.accent)
                     .frame(width: 20)
-                Text(title)
-                    .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(.white)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.5) : Color.white.opacity(0.25))
+                if !isSidebarCollapsed {
+                    Text(title)
+                        .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.5) : Color.white.opacity(0.25))
+                }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
+            .frame(maxWidth: isSidebarCollapsed ? 40 : .infinity, minHeight: 34)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(isSelected ? Color.white.opacity(0.14) : Color.clear)
@@ -292,6 +354,7 @@ struct MainShellView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(isSidebarCollapsed ? title : "")
     }
 
     private var topToolbar: some View {

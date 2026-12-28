@@ -261,7 +261,7 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
         // Skip during fullscreen/resize animations so frame pacing stays locked to vsync.
         if !isTransitioningFullScreen, !isAnimatingFrame, let ambientRenderer, ambientRenderer.isEnabled, sampleFBO != 0 {
             let now = Date.timeIntervalSinceReferenceDate
-            if wasSyncAmbient || (now - lastSampleTime) >= 0.066 {
+            if wasSyncAmbient || (now - lastSampleTime) >= 0.032 {
                 lastSampleTime = now
                 blitAmbientSample(
                     fromFBO: currentFBO,

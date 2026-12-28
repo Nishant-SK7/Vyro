@@ -20,8 +20,10 @@ struct FloatingOSCView: View {
     @EnvironmentObject private var glassSettings: GlassSettings
 
     @Binding var showInspector: Bool
+    @Binding var showQueue: Bool
     let isFullscreen: Bool
     var availableWidth: CGFloat = 900
+    var hasSeriesQueue: Bool = false
     var dragLock: OSCDragLock? = nil
     let onToggleFullscreen: () -> Void
     let onToggleMiniPlayer: () -> Void
@@ -101,6 +103,7 @@ struct FloatingOSCView: View {
                             helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass"
                         ) {
                             withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                                showQueue = false
                                 showInspector.toggle()
                             }
                         }
@@ -124,6 +127,22 @@ struct FloatingOSCView: View {
                             helpText: "Toggle Fullscreen"
                         ) {
                             onToggleFullscreen()
+                        }
+
+                        if hasSeriesQueue {
+                            OSCIconButton(
+                                symbol: "list.and.film",
+                                size: 15,
+                                width: 32,
+                                height: 32,
+                                tint: showQueue ? VyroTheme.accent : .white.opacity(0.92),
+                                helpText: "Episode Queue"
+                            ) {
+                                withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                                    showInspector = false
+                                    showQueue.toggle()
+                                }
+                            }
                         }
                     }
                 }
@@ -199,6 +218,7 @@ struct FloatingOSCView: View {
                             helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass"
                         ) {
                             withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                                showQueue = false
                                 showInspector.toggle()
                             }
                         }
@@ -222,6 +242,22 @@ struct FloatingOSCView: View {
                             helpText: "Toggle Fullscreen"
                         ) {
                             onToggleFullscreen()
+                        }
+
+                        if hasSeriesQueue {
+                            OSCIconButton(
+                                symbol: "list.and.film",
+                                size: 16,
+                                width: 36,
+                                height: 36,
+                                tint: showQueue ? VyroTheme.accent : .white.opacity(0.92),
+                                helpText: "Episode Queue"
+                            ) {
+                                withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                                    showInspector = false
+                                    showQueue.toggle()
+                                }
+                            }
                         }
                     }
                 }

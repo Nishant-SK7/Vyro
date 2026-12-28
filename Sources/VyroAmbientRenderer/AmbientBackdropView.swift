@@ -27,6 +27,9 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
     public weak var targetView: MTKView?
     private var hasFrame = false
     private var lastAvgLuma: Float = -1
+    private var lastAvgR: Float = -1
+    private var lastAvgG: Float = -1
+    private var lastAvgB: Float = -1
     private var activeCropRect: CGRect = CGRect(x: 0, y: 0, width: sampleWidth, height: sampleHeight)
     private var didLogSample = false
 
@@ -75,7 +78,7 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     private func processFrameRGBA(_ bytes: UnsafePointer<UInt8>, width: Int, height: Int, flipVertically: Bool) {
-        let baseAlpha = Float(min(max(parameters.smoothing, 0.25), 1.0))
+        let baseAlpha = Float(min(max(parameters.smoothing, 0.62), 1.0))
         let pixelCount = width * height
 
         // Pass 1: Detect active movie rect & average luma to spot instant scene cuts / seeks.
@@ -112,11 +115,15 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
         var uploadBytes = [UInt8](repeating: 255, count: pixelCount * 4)
 
         lock.lock()
-        // Instant snap (alpha = 1.0) on scene cuts, seeks, or first frame — zero ghost lag!
-        let isCut = !hasFrame || lastAvgLuma < 0 || abs(avgLuma - lastAvgLuma) > 10.0
+        // Instant snap (alpha = 1.0) on scene cuts (both brightness AND RGB hue shifts!), seeks, or first frame.
+        let colorDelta = abs(avgR - lastAvgR) + abs(avgG - lastAvgG) + abs(avgB - lastAvgB)
+        let isCut = !hasFrame || lastAvgLuma < 0 || colorDelta > 14.0 || abs(avgLuma - lastAvgLuma) > 6.0
         let alpha: Float = isCut ? 1.0 : baseAlpha
         let invAlpha: Float = 1.0 - alpha
         lastAvgLuma = avgLuma
+        lastAvgR = avgR
+        lastAvgG = avgG
+        lastAvgB = avgB
 
         for y in 0..<height {
             let srcY = flipVertically ? (height - 1 - y) : y
@@ -185,6 +192,9 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
         lock.lock()
         hasFrame = false
         lastAvgLuma = -1
+        lastAvgR = -1
+        lastAvgG = -1
+        lastAvgB = -1
         didLogSample = false
         activeCropRect = CGRect(x: 0, y: 0, width: Self.sampleWidth, height: Self.sampleHeight)
         for i in smoothedBuffer.indices { smoothedBuffer[i] = 0 }

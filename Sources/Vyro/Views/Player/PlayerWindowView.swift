@@ -57,6 +57,7 @@ struct PlayerWindowView: View {
 
     @State private var showControls = true
     @State private var showInspector = false
+    @State private var showQueue = false
     @State private var revealController = RevealController()
     @State private var zoomInterceptor = ZoomButtonInterceptor()
     @State private var frameAnimator = WindowFrameAnimator()
@@ -90,6 +91,7 @@ struct PlayerWindowView: View {
         .ignoresSafeArea(.container, edges: .top)
         .animation(glassSettings.animation(VyroTheme.standardSpring), value: showControls)
         .animation(glassSettings.animation(VyroTheme.snappySpring), value: showInspector)
+        .animation(glassSettings.animation(VyroTheme.snappySpring), value: showQueue)
         .animation(glassSettings.animation(VyroTheme.gentleFade), value: mpv.osdMessage)
         .onAppear {
             configureWindowForInstantFullscreen()
@@ -139,6 +141,7 @@ struct PlayerWindowView: View {
             didFitCurrentVideo = false
             savedWindowedFrame = nil
             showInspector = false
+            showQueue = false
             if !newPath.isEmpty && !newPath.contains("://") {
                 TimelinePreviewService.shared.prepareStoryboard(for: newPath)
             }
@@ -343,14 +346,58 @@ struct PlayerWindowView: View {
                 .zIndex(20)
             }
 
+            // 6b. Series-only Episode Queue Popover (hidden completely for movies)
+            if showQueue, let seriesQueue = appState.activeSeriesQueue {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                            showQueue = false
+                        }
+                    }
+
+                VStack {
+                    Spacer()
+                    HStack {
+                        if !isCompact {
+                            Spacer()
+                        }
+                        SeriesQueuePopover(
+                            entry: seriesQueue.entry,
+                            seriesTitle: seriesQueue.seriesTitle,
+                            episodes: seriesQueue.episodes,
+                            maxHeight: max(180, min(360, geo.size.height - (isCompact ? 290 : 250))),
+                            onSelectEpisode: { ep in
+                                showQueue = false
+                                appState.playSeriesEpisode(ep, from: seriesQueue.episodes)
+                            },
+                            onOpenSeriesDetails: {
+                                showQueue = false
+                                let entryToOpen = seriesQueue.entry
+                                appState.closePlayer()
+                                appState.openDetail(entryToOpen)
+                            }
+                        )
+                        .padding(.horizontal, isCompact ? 10 : 0)
+                        .padding(.trailing, isCompact ? 0 : 28)
+                        .padding(.bottom, isCompact ? 162 : 138)
+                    }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
+                .zIndex(21)
+            }
+
             // 7. Bottom Floating DRAGGABLE Liquid Glass Pill OSC matching reference screenshot
             if showControls {
                 VStack {
                     Spacer()
                     DraggableOSCHost(
                         showInspector: $showInspector,
+                        showQueue: $showQueue,
                         isFullscreen: isFullscreen,
                         availableWidth: geo.size.width,
+                        hasSeriesQueue: appState.activeSeriesQueue != nil,
                         resetKey: mpv.currentPath,
                         onToggleFullscreen: toggleFullscreen,
                         onToggleMiniPlayer: toggleMiniPlayer
@@ -445,7 +492,12 @@ struct PlayerWindowView: View {
                 revealControls()
                 return nil
             case 53: // Escape
-                if showInspector {
+                if showQueue {
+                    withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                        showQueue = false
+                    }
+                    return nil
+                } else if showInspector {
                     withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
                         showInspector = false
                     }
@@ -529,8 +581,8 @@ struct PlayerWindowView: View {
     }
 
     private func revealControls() {
-        // Never mutate SwiftUI state or recreate timers while dragging/interacting with Settings.
-        if showControls && showInspector {
+        // Never mutate SwiftUI state or recreate timers while dragging/interacting with Settings or Queue.
+        if showControls && (showInspector || showQueue) {
             return
         }
         let now = Date.timeIntervalSinceReferenceDate
@@ -543,9 +595,9 @@ struct PlayerWindowView: View {
         }
         NSCursor.unhide()
         revealController.hideWorkItem?.cancel()
-        guard !showInspector else { return }
+        guard !showInspector && !showQueue else { return }
         let work = DispatchWorkItem {
-            if !mpv.isPaused && !showInspector {
+            if !mpv.isPaused && !showInspector && !showQueue {
                 showControls = false
                 if NSApp.isActive {
                     NSCursor.setHiddenUntilMouseMoves(true)
@@ -890,8 +942,10 @@ private struct DraggableInspectorHost: View {
 /// Isolates OSC drag state using a fixed global coordinate space (prevents .local frame feedback stutter).
 private struct DraggableOSCHost: View {
     @Binding var showInspector: Bool
+    @Binding var showQueue: Bool
     let isFullscreen: Bool
     let availableWidth: CGFloat
+    let hasSeriesQueue: Bool
     let resetKey: String
     let onToggleFullscreen: () -> Void
     let onToggleMiniPlayer: () -> Void
@@ -904,8 +958,10 @@ private struct DraggableOSCHost: View {
         let dragging = dragDelta != .zero
         FloatingOSCView(
             showInspector: $showInspector,
+            showQueue: $showQueue,
             isFullscreen: isFullscreen,
             availableWidth: availableWidth,
+            hasSeriesQueue: hasSeriesQueue,
             dragLock: dragLock,
             onToggleFullscreen: onToggleFullscreen,
             onToggleMiniPlayer: onToggleMiniPlayer

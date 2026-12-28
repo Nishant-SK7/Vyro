@@ -197,13 +197,13 @@ public final class AppState: ObservableObject {
     }
 
     public func openDetail(_ entry: LibraryEntry) {
-        withAnimation(glassSettings.animation(VyroTheme.standardSpring)) {
+        withAnimation(glassSettings.animation(.spring(response: 0.36, dampingFraction: 0.88))) {
             selectedDetailEntry = entry
         }
     }
 
     public func closeDetail() {
-        withAnimation(glassSettings.animation(VyroTheme.standardSpring)) {
+        withAnimation(glassSettings.animation(.spring(response: 0.34, dampingFraction: 0.90))) {
             selectedDetailEntry = nil
         }
     }
@@ -260,6 +260,28 @@ public final class AppState: ObservableObject {
         activeQueueIndex = (activeQueueIndex - 1 + activeQueue.count) % activeQueue.count
         let prev = activeQueue[activeQueueIndex]
         mpv.load(path: prev.path, title: prev.title)
+    }
+
+    /// Returns the grouped TV series queue for the currently playing file, or `nil` for movies/streams.
+    public var activeSeriesQueue: (entry: LibraryEntry, seriesTitle: String, episodes: [GroupedEpisode])? {
+        guard !mpv.currentPath.isEmpty, !mpv.currentPath.contains("://") else { return nil }
+        let entries = groupedEntries(category: .all, sort: .titleAsc, query: "")
+        for entry in entries {
+            if case .series(_, _, _, let episodes) = entry,
+               episodes.contains(where: { $0.item.path == mpv.currentPath }) {
+                return (entry: entry, seriesTitle: entry.displayTitle, episodes: episodes)
+            }
+        }
+        return nil
+    }
+
+    public func playSeriesEpisode(_ episode: GroupedEpisode, from episodes: [GroupedEpisode]) {
+        saveCurrentPlaybackState()
+        activeQueue = episodes.map(\.item)
+        activeQueueIndex = episodes.firstIndex(where: { $0.item.path == episode.item.path }) ?? 0
+        let saved = database?.loadPlaybackState(for: episode.item.path)
+        let resume = (saved?.hasBeenWatched == false) ? (saved?.lastPosition ?? 0) : 0
+        mpv.load(path: episode.item.path, title: episode.item.title, resumeAt: resume)
     }
 
     public func closePlayer() {

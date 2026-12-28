@@ -18,15 +18,14 @@ struct MainShellView: View {
             sidebar
                 .frame(width: 232)
 
-            // Main content area (switches cleanly to Infuse-style Detail View when an item is selected)
+            // Main content area (keeps Home mounted underneath for smooth push/pop sliding & preserved scroll)
             ZStack(alignment: .topTrailing) {
                 VyroTheme.canvas
                     .ignoresSafeArea()
 
-                if let detailEntry = appState.selectedDetailEntry {
-                    MediaDetailView(entry: detailEntry)
-                        .transition(.opacity)
-                } else {
+                let showingDetail = appState.selectedDetailEntry != nil
+
+                Group {
                     ScrollView {
                         Group {
                             switch appState.selectedDestination {
@@ -51,7 +50,23 @@ struct MainShellView: View {
                     // Top header bar with title + glass Sort/Refresh pill
                     topToolbar
                 }
+                .offset(x: showingDetail ? -56 : 0)
+                .opacity(showingDetail ? 0.35 : 1.0)
+                .allowsHitTesting(!showingDetail)
+                .zIndex(0)
+
+                if let detailEntry = appState.selectedDetailEntry {
+                    MediaDetailView(entry: detailEntry)
+                        .background(VyroTheme.canvas)
+                        .shadow(color: .black.opacity(0.45), radius: 24, x: -8, y: 0)
+                        .transition(
+                            .move(edge: .trailing)
+                                .combined(with: .opacity)
+                        )
+                        .zIndex(2)
+                }
             }
+            .clipped()
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .clipped()
         }

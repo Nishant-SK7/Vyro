@@ -8,6 +8,9 @@ struct MainShellView: View {
     @EnvironmentObject private var glassSettings: GlassSettings
     @EnvironmentObject private var library: MediaLibraryService
     @State private var isDropTargeted = false
+    @State private var titleBarDoubleClickMonitor: Any?
+    @State private var preFillFrame: NSRect?
+    @State private var fillAnimator = WindowFrameAnimator()
 
     var body: some View {
         HStack(spacing: 0) {
@@ -38,6 +41,7 @@ struct MainShellView: View {
                     .padding(.horizontal, 28)
                     .padding(.top, 54)
                     .padding(.bottom, 32)
+                    .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 12, left: 0, bottom: 14, right: 3)))
                 }
 
                 // Top header bar with title + glass Sort/Refresh pill
@@ -54,6 +58,10 @@ struct MainShellView: View {
                 guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) ?? NSApp.keyWindow,
                       !window.styleMask.contains(.fullScreen),
                       let screen = window.screen ?? NSScreen.main else { return }
+                // Clear any aspect lock safely using resizeIncrements=(1,1).
+                // NEVER set contentAspectRatio = .zero (causes 0/0 NaN crash on macOS 27 Ctrl+Fn+F Fill!).
+                window.resizeIncrements = NSSize(width: 1, height: 1)
+                window.styleMask.insert(.resizable)
                 let visible = screen.visibleFrame
                 let w = min(1140, visible.width * 0.88)
                 let h = min(720, visible.height * 0.88)
@@ -65,10 +73,14 @@ struct MainShellView: View {
                         x: visible.midX - frameSize.width / 2,
                         y: visible.midY - frameSize.height / 2
                     )
-                    window.contentAspectRatio = .zero
                     window.setFrame(NSRect(origin: origin, size: frameSize), display: true, animate: false)
                 }
             }
+            installTitleBarDoubleClickMonitor()
+        }
+        .onDisappear {
+            fillAnimator.cancel()
+            removeTitleBarDoubleClickMonitor()
         }
         .overlay {
             if isDropTargeted {
@@ -138,66 +150,75 @@ struct MainShellView: View {
             )
             .padding(.horizontal, 14)
 
-            // Primary navigation items
-            VStack(spacing: 4) {
-                sidebarItem("Home", icon: "play.square.fill", destination: .home)
-                sidebarItem("Library", icon: "square.stack.fill", destination: .library(.all))
-                sidebarItem("Files", icon: "folder", destination: .files)
-                sidebarItem("Playlists", icon: "list.bullet.rectangle", destination: .playlists)
-                sidebarItem("Network", icon: "globe", destination: .network)
-            }
-            .padding(.horizontal, 10)
+            // Scrollable navigation + bottom utility footer so short windows never clip sidebar buttons
+            GeometryReader { geo in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // Primary navigation items
+                        VStack(spacing: 4) {
+                            sidebarItem("Home", icon: "play.square.fill", destination: .home)
+                            sidebarItem("Library", icon: "square.stack.fill", destination: .library(.all))
+                            sidebarItem("Files", icon: "folder", destination: .files)
+                            sidebarItem("Playlists", icon: "list.bullet.rectangle", destination: .playlists)
+                            sidebarItem("Network", icon: "globe", destination: .network)
+                        }
+                        .padding(.horizontal, 10)
 
-            Spacer()
+                        Spacer(minLength: 12)
 
-            // Bottom utility actions (clean open-source footer)
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    appState.showOpenURLSheet = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "link")
-                            .font(.system(size: 13))
-                            .foregroundStyle(VyroTheme.accent)
-                            .frame(width: 18)
-                        Text("Open URL…")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(VyroTheme.textSecondary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                        // Bottom utility actions (clean open-source footer)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button {
+                                appState.showOpenURLSheet = true
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "link")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(VyroTheme.accent)
+                                        .frame(width: 18)
+                                    Text("Open URL…")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(VyroTheme.textSecondary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
 
-                if #available(macOS 14.0, *) {
-                    SettingsLink {
-                        HStack(spacing: 10) {
-                            Image(systemName: "gearshape")
-                                .font(.system(size: 13))
-                                .foregroundStyle(VyroTheme.textSecondary)
-                                .frame(width: 18)
-                            Text("Settings")
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(VyroTheme.textSecondary)
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(VyroTheme.textTertiary)
+                            if #available(macOS 14.0, *) {
+                                SettingsLink {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "gearshape")
+                                            .font(.system(size: 13))
+                                            .foregroundStyle(VyroTheme.textSecondary)
+                                            .frame(width: 18)
+                                        Text("Settings")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(VyroTheme.textSecondary)
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(VyroTheme.textTertiary)
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 9)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(Color.white.opacity(0.06))
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.white.opacity(0.06))
-                        )
+                        .padding(.bottom, 16)
                     }
-                    .buttonStyle(.plain)
+                    .frame(minHeight: geo.size.height, alignment: .top)
+                    .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 4, left: 0, bottom: 10, right: 2)))
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 16)
         }
         .background {
             if glassSettings.isEnabled {
@@ -209,6 +230,11 @@ struct MainShellView: View {
         }
         .overlay(alignment: .trailing) {
             Rectangle().fill(Color.white.opacity(0.07)).frame(width: 1)
+        }
+        .overlay(alignment: .top) {
+            HomeTitleBarDragArea()
+                .frame(height: 36)
+                .padding(.leading, 72)
         }
     }
 
@@ -295,6 +321,10 @@ struct MainShellView: View {
         }
         .padding(.horizontal, 28)
         .padding(.top, 14)
+        .background {
+            HomeTitleBarDragArea()
+                .padding(.top, -2)
+        }
     }
 
     private var destinationTitle: String {
@@ -306,4 +336,78 @@ struct MainShellView: View {
         case .network: return "Network"
         }
     }
+
+    private func installTitleBarDoubleClickMonitor() {
+        removeTitleBarDoubleClickMonitor()
+        titleBarDoubleClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
+            guard !appState.isPlayerPresented,
+                  event.clickCount == 2,
+                  let window = event.window,
+                  window.canBecomeMain,
+                  !window.styleMask.contains(.fullScreen),
+                  window.attachedSheet == nil else {
+                return event
+            }
+            let p = event.locationInWindow
+            let w = window.frame.width
+            let h = window.frame.height
+            let inTopBar = p.y >= h - 52 && p.y <= h
+            let onTrafficLights = p.x < 76
+            let onToolbarPill = p.x > w - 122 && p.y < h - 6
+            guard inTopBar && !onTrafficLights && !onToolbarPill else {
+                return event
+            }
+            DispatchQueue.main.async {
+                toggleWindowFill(window)
+            }
+            return nil
+        }
+    }
+
+    private func removeTitleBarDoubleClickMonitor() {
+        if let monitor = titleBarDoubleClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            titleBarDoubleClickMonitor = nil
+        }
+    }
+
+    private func toggleWindowFill(_ window: NSWindow) {
+        guard let screen = window.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame
+        let isFilled = window.frame.width >= visible.width - 8 &&
+                       window.frame.height >= visible.height - 8
+        window.resizeIncrements = NSSize(width: 1, height: 1)
+        window.styleMask.insert(.resizable)
+        let target: NSRect
+        if isFilled, let saved = preFillFrame,
+           NSScreen.screens.contains(where: { $0.frame.intersects(saved) }) {
+            preFillFrame = nil
+            target = saved
+        } else {
+            if !isFilled {
+                preFillFrame = window.frame
+            }
+            target = visible
+        }
+        NSLog("Vyro/Home: toggleFill isFilled=%d %@ -> %@",
+              isFilled ? 1 : 0,
+              NSStringFromRect(window.frame),
+              NSStringFromRect(target))
+        fillAnimator.animate(window: window, to: target, duration: 0.28, label: "Home")
+    }
+}
+
+/// Native titlebar drag strip for the Home shell.
+/// Double-click Fill is handled by `installTitleBarDoubleClickMonitor()` so NSTitlebarContainerView
+/// under `.hiddenTitleBar` can never swallow double-clicks.
+private final class HomeTitleBarDragNSView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+}
+
+private struct HomeTitleBarDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> HomeTitleBarDragNSView {
+        HomeTitleBarDragNSView()
+    }
+
+    func updateNSView(_ nsView: HomeTitleBarDragNSView, context: Context) {}
 }

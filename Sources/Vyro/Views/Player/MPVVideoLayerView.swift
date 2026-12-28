@@ -32,7 +32,9 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
     private var didLogFirstDraw = false
     private var isTornDown = false
     var isTransitioningFullScreen = false
+    var isAnimatingFrame = false
     var forceRedraw = false
+    var forceSyncAmbient = false
     private let renderLock = NSRecursiveLock()
 
     override init() {
@@ -251,21 +253,22 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
                   engine?.videoWidth ?? 0, engine?.videoHeight ?? 0)
         }
 
-        let wasForced = forceRedraw
+        let wasSyncAmbient = forceSyncAmbient
         forceRedraw = false
+        forceSyncAmbient = false
 
         // Instant non-blocking GPU blit for Ambient Mode (double-buffered PBO avoids main-thread GPU stalls).
-        // When redrawing after a resize/fullscreen/toggle while paused, sample synchronously once so it's instant.
-        if !isTransitioningFullScreen, let ambientRenderer, ambientRenderer.isEnabled, sampleFBO != 0 {
+        // Skip during fullscreen/resize animations so frame pacing stays locked to vsync.
+        if !isTransitioningFullScreen, !isAnimatingFrame, let ambientRenderer, ambientRenderer.isEnabled, sampleFBO != 0 {
             let now = Date.timeIntervalSinceReferenceDate
-            if wasForced || (now - lastSampleTime) >= 0.066 {
+            if wasSyncAmbient || (now - lastSampleTime) >= 0.066 {
                 lastSampleTime = now
                 blitAmbientSample(
                     fromFBO: currentFBO,
                     srcWidth: width,
                     srcHeight: height,
                     ambientRenderer: ambientRenderer,
-                    synchronous: wasForced
+                    synchronous: wasSyncAmbient
                 )
             }
         }
@@ -352,6 +355,7 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
     func requestImmediateRedraw(resetAmbientSample: Bool = false) {
         forceRedraw = true
         if resetAmbientSample {
+            forceSyncAmbient = true
             lastSampleTime = 0
         }
         if !isTransitioningFullScreen {
@@ -434,7 +438,16 @@ public final class MPVHostView: NSView {
             glLayer.contentsScale = scale
         }
         CATransaction.commit()
-        if boundsChanged && !glLayer.isTransitioningFullScreen {
+        if boundsChanged && !glLayer.isTransitioningFullScreen && !glLayer.isAnimatingFrame {
+            // Re-render video crisply without stalling animations on synchronous Ambient readback.
+            glLayer.requestImmediateRedraw(resetAmbientSample: false)
+        }
+    }
+
+    public func setAnimatingFrame(_ animating: Bool) {
+        let changed = glLayer.isAnimatingFrame != animating
+        glLayer.isAnimatingFrame = animating
+        if changed && !animating && !glLayer.isTransitioningFullScreen {
             glLayer.requestImmediateRedraw(resetAmbientSample: true)
         }
     }
@@ -532,17 +545,22 @@ public struct MPVVideoLayerView: NSViewRepresentable {
     public let onMouseMoved: () -> Void
     public let onDoubleClick: () -> Void
     public var isTransitioningFullScreen: Bool
+    public var isAnimatingFrame: Bool
     public var isAmbientEnabled: Bool
+    public var refreshToken: Int
 
     public final class Coordinator {
         var lastAmbientEnabled: Bool = false
+        var lastRefreshToken: Int = 0
     }
 
     public init(
         engine: MPVEngine,
         ambientRenderer: AmbientMetalRenderer,
         isTransitioningFullScreen: Bool = false,
+        isAnimatingFrame: Bool = false,
         isAmbientEnabled: Bool = false,
+        refreshToken: Int = 0,
         onDropURL: @escaping (URL) -> Void,
         onMouseMoved: @escaping () -> Void,
         onDoubleClick: @escaping () -> Void = {}
@@ -550,7 +568,9 @@ public struct MPVVideoLayerView: NSViewRepresentable {
         self.engine = engine
         self.ambientRenderer = ambientRenderer
         self.isTransitioningFullScreen = isTransitioningFullScreen
+        self.isAnimatingFrame = isAnimatingFrame
         self.isAmbientEnabled = isAmbientEnabled
+        self.refreshToken = refreshToken
         self.onDropURL = onDropURL
         self.onMouseMoved = onMouseMoved
         self.onDoubleClick = onDoubleClick
@@ -559,12 +579,14 @@ public struct MPVVideoLayerView: NSViewRepresentable {
     public func makeCoordinator() -> Coordinator {
         let c = Coordinator()
         c.lastAmbientEnabled = isAmbientEnabled
+        c.lastRefreshToken = refreshToken
         return c
     }
 
     public func makeNSView(context: Context) -> MPVHostView {
         let view = MPVHostView(engine: engine, ambientRenderer: ambientRenderer)
         view.setTransitioningFullScreen(isTransitioningFullScreen)
+        view.setAnimatingFrame(isAnimatingFrame)
         view.onDropURL = onDropURL
         view.onMouseMoved = onMouseMoved
         view.onDoubleClick = onDoubleClick
@@ -573,14 +595,18 @@ public struct MPVVideoLayerView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: MPVHostView, context: Context) {
         nsView.setTransitioningFullScreen(isTransitioningFullScreen)
+        nsView.setAnimatingFrame(isAnimatingFrame)
         nsView.onDropURL = onDropURL
         nsView.onMouseMoved = onMouseMoved
         nsView.onDoubleClick = onDoubleClick
-        // When Ambient Mode is turned back on while paused, force a fresh sample immediately.
-        if isAmbientEnabled && !context.coordinator.lastAmbientEnabled {
+        // When Ambient Mode is turned back on while paused, or a fullscreen animation finishes, sample immediately once.
+        let ambientTurnedOn = isAmbientEnabled && !context.coordinator.lastAmbientEnabled
+        let tokenChanged = refreshToken != context.coordinator.lastRefreshToken
+        if !isAnimatingFrame && (ambientTurnedOn || tokenChanged) {
             nsView.requestAmbientRedraw()
         }
         context.coordinator.lastAmbientEnabled = isAmbientEnabled
+        context.coordinator.lastRefreshToken = refreshToken
     }
 
     public static func dismantleNSView(_ nsView: MPVHostView, coordinator: Coordinator) {

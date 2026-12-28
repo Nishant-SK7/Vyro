@@ -102,6 +102,7 @@ struct PlayerInspectorPopover: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)))
             }
             .frame(maxHeight: maxScrollHeight)
         }

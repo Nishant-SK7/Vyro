@@ -38,7 +38,7 @@ struct VyroApp: App {
                 .environmentObject(appState.libraryService)
                 .environmentObject(appState.mpv)
                 .preferredColorScheme(.dark)
-                .frame(minWidth: 480, minHeight: 220)
+                .frame(minWidth: 360, minHeight: 220)
                 .onAppear {
                     delegate.appState = appState
                 }

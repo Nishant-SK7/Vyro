@@ -21,6 +21,9 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
     private var renderContext: OpaquePointer?
     private var sampleFBO: GLuint = 0
     private var sampleTex: GLuint = 0
+    private var samplePBOs: [GLuint] = [0, 0]
+    private var pboIndex: Int = 0
+    private var pboPrimed: Bool = false
     private var sampleBuffer = [UInt8](
         repeating: 0,
         count: AmbientMetalRenderer.sampleWidth * AmbientMetalRenderer.sampleHeight * 4
@@ -38,6 +41,8 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
         // Preserve aspect ratio during live resize / minimize / maximize / fullscreen animations
         // so Core Animation never stretches the cached frame to all edges of the screen.
         self.contentsGravity = .resizeAspect
+        // Offload layer backing-store compositing asynchronously so video playback doesn't choke UI drags.
+        self.drawsAsynchronously = true
         // Event-driven updates via mpv's callback prevent wasted redraws & lag while paused.
         self.isAsynchronous = false
         self.needsDisplayOnBoundsChange = true
@@ -112,6 +117,15 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
             glBindFramebuffer(GLenum(GL_FRAMEBUFFER), sampleFBO)
             glFramebufferTexture2D(GLenum(GL_FRAMEBUFFER), GLenum(GL_COLOR_ATTACHMENT0), GLenum(GL_TEXTURE_2D), sampleTex, 0)
             glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
+
+            let byteCount = Int(sw) * Int(sh) * 4
+            glGenBuffers(2, &samplePBOs)
+            for pbo in samplePBOs {
+                glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), pbo)
+                glBufferData(GLenum(GL_PIXEL_PACK_BUFFER), byteCount, nil, GLenum(GL_STREAM_READ))
+            }
+            glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), 0)
+            pboPrimed = false
         }
 
         var initParams = mpv_opengl_init_params(
@@ -209,16 +223,22 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
 
         var fbo = mpv_opengl_fbo(fbo: currentFBO, w: width, h: height, internal_format: 0)
         var flipY: Int32 = 1
+        // CRITICAL: Never block the main thread waiting for the frame's target presentation time
+        // (defaults to 1, which sleeps the main thread in _pthread_cond_wait and stutters all UI drags!).
+        var blockForTargetTime: Int32 = 0
 
         let renderRC: Int32 = withUnsafeMutablePointer(to: &fbo) { fboPtr in
             withUnsafeMutablePointer(to: &flipY) { flipPtr in
-                var params: [mpv_render_param] = [
-                    mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: fboPtr),
-                    mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: flipPtr),
-                    mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil)
-                ]
-                return params.withUnsafeMutableBufferPointer { buf in
-                    mpv_render_context_render(renderContext, buf.baseAddress)
+                withUnsafeMutablePointer(to: &blockForTargetTime) { blockPtr in
+                    var params: [mpv_render_param] = [
+                        mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_FBO, data: fboPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_FLIP_Y, data: flipPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, data: blockPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil)
+                    ]
+                    return params.withUnsafeMutableBufferPointer { buf in
+                        mpv_render_context_render(renderContext, buf.baseAddress)
+                    }
                 }
             }
         }
@@ -234,17 +254,18 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
         let wasForced = forceRedraw
         forceRedraw = false
 
-        // Instant single-pass GPU blit for Ambient Mode (skipped during fullscreen transitions).
-        // When redrawing after a resize/fullscreen transition (even while paused), sample immediately.
+        // Instant non-blocking GPU blit for Ambient Mode (double-buffered PBO avoids main-thread GPU stalls).
+        // When redrawing after a resize/fullscreen/toggle while paused, sample synchronously once so it's instant.
         if !isTransitioningFullScreen, let ambientRenderer, ambientRenderer.isEnabled, sampleFBO != 0 {
             let now = Date.timeIntervalSinceReferenceDate
-            if wasForced || (now - lastSampleTime) >= 0.030 {
+            if wasForced || (now - lastSampleTime) >= 0.066 {
                 lastSampleTime = now
                 blitAmbientSample(
                     fromFBO: currentFBO,
                     srcWidth: width,
                     srcHeight: height,
-                    ambientRenderer: ambientRenderer
+                    ambientRenderer: ambientRenderer,
+                    synchronous: wasForced
                 )
             }
         }
@@ -257,7 +278,8 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
         fromFBO: GLint,
         srcWidth: GLint,
         srcHeight: GLint,
-        ambientRenderer: AmbientMetalRenderer
+        ambientRenderer: AmbientMetalRenderer,
+        synchronous: Bool
     ) {
         let sw = GLint(AmbientMetalRenderer.sampleWidth)
         let sh = GLint(AmbientMetalRenderer.sampleHeight)
@@ -274,32 +296,55 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
             GLbitfield(GL_COLOR_BUFFER_BIT),
             GLenum(GL_LINEAR)
         )
-        let blitErr = glGetError()
-
         glBindFramebuffer(GLenum(GL_READ_FRAMEBUFFER), sampleFBO)
         glReadBuffer(GLenum(GL_COLOR_ATTACHMENT0))
         glPixelStorei(GLenum(GL_PACK_ALIGNMENT), 1)
-        sampleBuffer.withUnsafeMutableBytes { raw in
-            glReadPixels(0, 0, sw, sh, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), raw.baseAddress)
-        }
-        if !didLogFirstDraw || blitErr != 0 {
-            NSLog("Vyro/Blit: fromFBO=%d src=%dx%d blitErr=%u samplePx0=(%u,%u,%u,%u) mid=(%u,%u,%u,%u)",
-                  fromFBO, srcWidth, srcHeight, blitErr,
-                  sampleBuffer[0], sampleBuffer[1], sampleBuffer[2], sampleBuffer[3],
-                  sampleBuffer[(Int(sh)/2 * Int(sw) + Int(sw)/2)*4],
-                  sampleBuffer[(Int(sh)/2 * Int(sw) + Int(sw)/2)*4 + 1],
-                  sampleBuffer[(Int(sh)/2 * Int(sw) + Int(sw)/2)*4 + 2],
-                  sampleBuffer[(Int(sh)/2 * Int(sw) + Int(sw)/2)*4 + 3])
+
+        var hasSample = false
+        if synchronous || samplePBOs[0] == 0 {
+            // One-shot immediate readback for paused transitions/toggles.
+            glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), 0)
+            sampleBuffer.withUnsafeMutableBytes { raw in
+                glReadPixels(0, 0, sw, sh, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), raw.baseAddress)
+            }
+            pboPrimed = false
+            hasSample = true
+        } else {
+            // Async double-buffered PBO: kick off GPU->PBO transfer on writePBO, read finished readPBO.
+            let writeIdx = pboIndex
+            let readIdx = 1 - pboIndex
+            pboIndex = readIdx
+
+            glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), samplePBOs[writeIdx])
+            glReadPixels(0, 0, sw, sh, GLenum(GL_RGBA), GLenum(GL_UNSIGNED_BYTE), nil)
+
+            if pboPrimed {
+                glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), samplePBOs[readIdx])
+                if let ptr = glMapBuffer(GLenum(GL_PIXEL_PACK_BUFFER), GLenum(GL_READ_ONLY)) {
+                    sampleBuffer.withUnsafeMutableBytes { raw in
+                        if let dst = raw.baseAddress {
+                            memcpy(dst, ptr, Int(sw) * Int(sh) * 4)
+                        }
+                    }
+                    glUnmapBuffer(GLenum(GL_PIXEL_PACK_BUFFER))
+                    hasSample = true
+                }
+            } else {
+                pboPrimed = true
+            }
+            glBindBuffer(GLenum(GL_PIXEL_PACK_BUFFER), 0)
         }
 
         // Always restore original framebuffer binding and viewport.
         glBindFramebuffer(GLenum(GL_FRAMEBUFFER), GLuint(max(0, fromFBO)))
         glViewport(0, 0, srcWidth, srcHeight)
 
-        sampleBuffer.withUnsafeBufferPointer { buf in
-            if let base = buf.baseAddress {
-                // flipVertically: false — glBlitFramebuffer preserves currentFBO's orientation (already flipY=1).
-                ambientRenderer.ingestFrameRGBA(base, width: Int(sw), height: Int(sh), flipVertically: false)
+        if hasSample {
+            sampleBuffer.withUnsafeBufferPointer { buf in
+                if let base = buf.baseAddress {
+                    // flipVertically: false — glBlitFramebuffer preserves currentFBO's orientation (already flipY=1).
+                    ambientRenderer.ingestFrameRGBA(base, width: Int(sw), height: Int(sh), flipVertically: false)
+                }
             }
         }
     }
@@ -324,6 +369,11 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
             mpv_render_context_free(ctx)
             renderContext = nil
             engine?.markRenderContextDestroyed()
+        }
+        if samplePBOs[0] != 0 || samplePBOs[1] != 0 {
+            glDeleteBuffers(2, &samplePBOs)
+            samplePBOs = [0, 0]
+            pboPrimed = false
         }
         if sampleFBO != 0 { glDeleteFramebuffers(1, &sampleFBO); sampleFBO = 0 }
         if sampleTex != 0 { glDeleteTextures(1, &sampleTex); sampleTex = 0 }
@@ -435,6 +485,17 @@ public final class MPVHostView: NSView {
         onMouseMoved?()
         if event.clickCount == 2 {
             onDoubleClick?()
+            return
+        }
+        // Allow dragging the borderless player window by dragging anywhere on the video (when not fullscreen).
+        if let window, !window.styleMask.contains(.fullScreen) {
+            let isFilling = window.screen.map { screen in
+                window.frame.width >= screen.frame.width - 8 &&
+                (window.frame.height >= screen.frame.height - 8 || window.frame.height >= screen.visibleFrame.height - 8)
+            } ?? false
+            if !isFilling {
+                window.performDrag(with: event)
+            }
         }
     }
 
@@ -449,6 +510,10 @@ public final class MPVHostView: NSView {
         }
         onDropURL?(first)
         return true
+    }
+
+    public func requestAmbientRedraw() {
+        glLayer.requestImmediateRedraw(resetAmbientSample: true)
     }
 
     public func tearDown() {
@@ -467,11 +532,17 @@ public struct MPVVideoLayerView: NSViewRepresentable {
     public let onMouseMoved: () -> Void
     public let onDoubleClick: () -> Void
     public var isTransitioningFullScreen: Bool
+    public var isAmbientEnabled: Bool
+
+    public final class Coordinator {
+        var lastAmbientEnabled: Bool = false
+    }
 
     public init(
         engine: MPVEngine,
         ambientRenderer: AmbientMetalRenderer,
         isTransitioningFullScreen: Bool = false,
+        isAmbientEnabled: Bool = false,
         onDropURL: @escaping (URL) -> Void,
         onMouseMoved: @escaping () -> Void,
         onDoubleClick: @escaping () -> Void = {}
@@ -479,9 +550,16 @@ public struct MPVVideoLayerView: NSViewRepresentable {
         self.engine = engine
         self.ambientRenderer = ambientRenderer
         self.isTransitioningFullScreen = isTransitioningFullScreen
+        self.isAmbientEnabled = isAmbientEnabled
         self.onDropURL = onDropURL
         self.onMouseMoved = onMouseMoved
         self.onDoubleClick = onDoubleClick
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        let c = Coordinator()
+        c.lastAmbientEnabled = isAmbientEnabled
+        return c
     }
 
     public func makeNSView(context: Context) -> MPVHostView {
@@ -498,9 +576,14 @@ public struct MPVVideoLayerView: NSViewRepresentable {
         nsView.onDropURL = onDropURL
         nsView.onMouseMoved = onMouseMoved
         nsView.onDoubleClick = onDoubleClick
+        // When Ambient Mode is turned back on while paused, force a fresh sample immediately.
+        if isAmbientEnabled && !context.coordinator.lastAmbientEnabled {
+            nsView.requestAmbientRedraw()
+        }
+        context.coordinator.lastAmbientEnabled = isAmbientEnabled
     }
 
-    public static func dismantleNSView(_ nsView: MPVHostView, coordinator: ()) {
+    public static func dismantleNSView(_ nsView: MPVHostView, coordinator: Coordinator) {
         NSLog("Vyro/GL: dismantleNSView called")
         nsView.tearDown()
     }

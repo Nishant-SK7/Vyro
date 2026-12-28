@@ -35,8 +35,28 @@ struct PlayerInspectorPopover: View {
     @State private var selectedTab: InspectorTab = .ambient
     @State private var eqPreset: AudioEQPreset = .flat
 
+    var maxScrollHeight: CGFloat = 330
+    var onResetPosition: (() -> Void)? = nil
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
+            // Subtle top drag handle (double-click resets position)
+            HStack {
+                Spacer()
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 44, height: 4.5)
+                Spacer()
+            }
+            .padding(.top, 2)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                onResetPosition?()
+            }
+            .help("Drag to move settings anywhere (double-click to reset)")
+
             // Compact icon tab switcher
             HStack(spacing: 4) {
                 ForEach(InspectorTab.allCases) { tab in
@@ -51,6 +71,8 @@ struct PlayerInspectorPopover: View {
                                 .font(.system(size: 13, weight: .semibold))
                             Text(tab.rawValue)
                                 .font(.system(size: 9.5, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                         }
                         .foregroundStyle(active ? VyroTheme.accent : .white.opacity(0.75))
                         .frame(maxWidth: .infinity)
@@ -81,9 +103,11 @@ struct PlayerInspectorPopover: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 330)
+            .frame(maxHeight: maxScrollHeight)
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
         .frame(width: 400)
         .vyroGlass(glassSettings, cornerRadius: 20, tintOpacity: 0.55)
     }

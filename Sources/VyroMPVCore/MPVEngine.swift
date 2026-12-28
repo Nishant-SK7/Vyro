@@ -1,9 +1,17 @@
 import CLibMPV
 import Foundation
 
+/// Lightweight observable clock isolated from `MPVEngine` so `time-pos` ticks only redraw
+/// the timeline seekbar — never the whole player window, inspector, or glass overlays.
+public final class MPVPlaybackClock: ObservableObject {
+    @Published public var position: Double = 0
+    public init() {}
+}
+
 /// Main-actor observable controller wrapping libmpv (`mpv_handle` + `mpv_render_context`).
 /// Uses event-driven `mpv_observe_property` callbacks rather than continuous polling.
 public final class MPVEngine: ObservableObject {
+    public let clock = MPVPlaybackClock()
     public private(set) var handle: OpaquePointer?
     private let eventQueue = DispatchQueue(label: "com.vyro.mpv.events", qos: .userInitiated)
     private var isShuttingDown = false
@@ -16,7 +24,10 @@ public final class MPVEngine: ObservableObject {
     @Published public var isPaused: Bool = true
     @Published public var isIdle: Bool = true
     @Published public var isBuffering: Bool = false
-    @Published public var position: Double = 0
+    public var position: Double {
+        get { clock.position }
+        set { clock.position = newValue }
+    }
     @Published public var duration: Double = 0
     @Published public var volume: Double = 100
     @Published public var isMuted: Bool = false
@@ -339,10 +350,12 @@ public final class MPVEngine: ObservableObject {
             }
         case "time-pos":
             if format == MPV_FORMAT_DOUBLE, let data {
+                let newPos = data.assumingMemoryBound(to: Double.self).pointee
                 let now = Date.timeIntervalSinceReferenceDate
-                if now - lastPositionEmitTime >= 0.08 {
+                // Emit immediately on seeks (>= 0.5s jump), otherwise ~4Hz to avoid SwiftUI churn while dragging UI.
+                if abs(newPos - position) >= 0.5 || (now - lastPositionEmitTime) >= 0.25 {
                     lastPositionEmitTime = now
-                    position = data.assumingMemoryBound(to: Double.self).pointee
+                    position = newPos
                 }
                 if now - lastCheckpointTime >= 5.0 {
                     lastCheckpointTime = now
@@ -430,6 +443,12 @@ public final class MPVEngine: ObservableObject {
 
     public func load(path: String, title: String? = nil, resumeAt: Double = 0) {
         playbackError = nil
+        // Reset previous video's dimensions so the next video always sizes its window accurately.
+        videoWidth = 0
+        videoHeight = 0
+        videoAspect = 0
+        position = 0
+        duration = 0
         currentPath = path
         if let title, !title.isEmpty {
             mediaTitle = title
@@ -477,6 +496,9 @@ public final class MPVEngine: ObservableObject {
         command(["stop"])
         position = 0
         duration = 0
+        videoWidth = 0
+        videoHeight = 0
+        videoAspect = 0
     }
 
     public func seek(to seconds: Double, exact: Bool = true) {

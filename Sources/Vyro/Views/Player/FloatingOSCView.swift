@@ -13,6 +13,7 @@ struct FloatingOSCView: View {
 
     @Binding var showInspector: Bool
     let isFullscreen: Bool
+    var availableWidth: CGFloat = 900
     let onToggleFullscreen: () -> Void
     let onToggleMiniPlayer: () -> Void
 
@@ -20,163 +21,215 @@ struct FloatingOSCView: View {
     @State private var scrubPosition: Double = 0
     @State private var lastDragSeekTime: TimeInterval = 0
 
+    private var isCompact: Bool {
+        availableWidth < 620
+    }
+
     var body: some View {
-        VStack(spacing: 12) {
-            // Top transport & utility row
-            HStack(spacing: 12) {
-                // Left: Volume icon + capsule slider
-                HStack(spacing: 8) {
-                    OSCIconButton(
-                        symbol: volumeIconName,
-                        size: 16,
-                        width: 36,
-                        height: 36
-                    ) {
-                        mpv.toggleMute()
-                    }
-
-                    VyroPillSlider(
-                        value: Binding(
-                            get: { mpv.isMuted ? 0 : mpv.volume },
-                            set: { mpv.setVolume($0) }
-                        ),
-                        range: 0...150
-                    )
-                    .frame(width: 144)
-                }
-
-                Spacer(minLength: 10)
-
-                // Center: Transport buttons with generous click targets
-                HStack(spacing: 6) {
-                    OSCIconButton(symbol: "backward.end.fill", size: 17, width: 38, height: 38) {
-                        appState.playPrevious()
-                    }
-                    OSCIconButton(symbol: "gobackward.10", size: 19, width: 40, height: 38) {
-                        mpv.seek(by: -10)
-                    }
-                    OSCIconButton(
-                        symbol: mpv.isPaused ? "play.fill" : "pause.fill",
-                        size: 24,
-                        width: 48,
-                        height: 42
-                    ) {
-                        mpv.togglePlayPause()
-                    }
-                    OSCIconButton(symbol: "goforward.10", size: 19, width: 40, height: 38) {
-                        mpv.seek(by: 10)
-                    }
-                    OSCIconButton(symbol: "forward.end.fill", size: 17, width: 38, height: 38) {
-                        appState.playNext()
-                    }
-                }
-
-                Spacer(minLength: 10)
-
-                // Right: Speed badge, Gear (Inspector), PiP / Mini-Player, Fullscreen
-                HStack(spacing: 4) {
-                    if abs(mpv.speed - 1.0) > 0.01 {
-                        Text(PlaybackSpeedPresets.label(for: mpv.speed))
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(VyroTheme.accent)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(VyroTheme.accent.opacity(0.18)))
-                    }
-
-                    OSCIconButton(
-                        symbol: "gearshape.fill",
-                        size: 16,
-                        width: 36,
-                        height: 36,
-                        tint: showInspector ? VyroTheme.accent : .white.opacity(0.92),
-                        helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass"
-                    ) {
-                        withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
-                            showInspector.toggle()
+        VStack(spacing: isCompact ? 10 : 12) {
+            // Top transport & utility row(s) — adapts cleanly for narrow vertical videos
+            if isCompact {
+                VStack(spacing: 8) {
+                    // Row 1: Transport centered
+                    HStack(spacing: 8) {
+                        Spacer(minLength: 0)
+                        OSCIconButton(symbol: "backward.end.fill", size: 16, width: 34, height: 34) {
+                            appState.playPrevious()
                         }
+                        OSCIconButton(symbol: "gobackward.10", size: 17, width: 36, height: 34) {
+                            mpv.seek(by: -10)
+                        }
+                        OSCIconButton(
+                            symbol: mpv.isPaused ? "play.fill" : "pause.fill",
+                            size: 22,
+                            width: 44,
+                            height: 38
+                        ) {
+                            mpv.togglePlayPause()
+                        }
+                        OSCIconButton(symbol: "goforward.10", size: 17, width: 36, height: 34) {
+                            mpv.seek(by: 10)
+                        }
+                        OSCIconButton(symbol: "forward.end.fill", size: 16, width: 34, height: 34) {
+                            appState.playNext()
+                        }
+                        Spacer(minLength: 0)
                     }
 
-                    OSCIconButton(
-                        symbol: appState.isFloatingMiniPlayer ? "pip.exit" : "pip.enter",
-                        size: 16,
-                        width: 36,
-                        height: 36,
-                        tint: appState.isFloatingMiniPlayer ? VyroTheme.accent : .white.opacity(0.92),
-                        helpText: "Floating Mini-Player (Always on Top)"
-                    ) {
-                        onToggleMiniPlayer()
-                    }
+                    // Row 2: Volume + Inspector / Mini-Player / Fullscreen
+                    HStack(spacing: 6) {
+                        OSCIconButton(symbol: volumeIconName, size: 15, width: 32, height: 32) {
+                            mpv.toggleMute()
+                        }
 
-                    OSCIconButton(
-                        symbol: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                        size: 15,
-                        width: 36,
-                        height: 36,
-                        helpText: "Toggle Fullscreen"
-                    ) {
-                        onToggleFullscreen()
-                    }
-                }
-            }
+                        VyroPillSlider(
+                            value: Binding(
+                                get: { mpv.isMuted ? 0 : mpv.volume },
+                                set: { mpv.setVolume($0) }
+                            ),
+                            range: 0...150
+                        )
+                        .frame(minWidth: 64, maxWidth: 120)
 
-            // Bottom timeline seekbar row
-            HStack(spacing: 14) {
-                Text(MPVEngine.formatTime(isScrubbing ? scrubPosition : mpv.position))
-                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .frame(minWidth: 52, alignment: .leading)
+                        Spacer(minLength: 4)
 
-                VyroPillSlider(
-                    value: Binding(
-                        get: { isScrubbing ? scrubPosition : mpv.position },
-                        set: { newValue in
-                            scrubPosition = newValue
-                            if isScrubbing {
-                                let now = Date.timeIntervalSinceReferenceDate
-                                if now - lastDragSeekTime >= 0.05 {
-                                    lastDragSeekTime = now
-                                    mpv.seek(to: newValue, exact: false)
-                                }
+                        if abs(mpv.speed - 1.0) > 0.01 {
+                            Text(PlaybackSpeedPresets.label(for: mpv.speed))
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(VyroTheme.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(VyroTheme.accent.opacity(0.18)))
+                        }
+
+                        OSCIconButton(
+                            symbol: "gearshape.fill",
+                            size: 15,
+                            width: 32,
+                            height: 32,
+                            tint: showInspector ? VyroTheme.accent : .white.opacity(0.92),
+                            helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass"
+                        ) {
+                            withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                                showInspector.toggle()
                             }
                         }
-                    ),
-                    range: 0...max(mpv.duration, 1),
-                    chapterPositions: mpv.chapters.map { $0.time },
-                    previewMediaPath: mpv.currentPath,
-                    duration: mpv.duration,
-                    onEditingChanged: { editing in
-                        if editing {
-                            scrubPosition = mpv.position
-                            isScrubbing = true
-                        } else {
-                            // Use fast keyframe seek on click/release so skipping never lags!
-                            mpv.seek(to: scrubPosition, exact: false)
-                            isScrubbing = false
+
+                        OSCIconButton(
+                            symbol: appState.isFloatingMiniPlayer ? "pip.exit" : "pip.enter",
+                            size: 15,
+                            width: 32,
+                            height: 32,
+                            tint: appState.isFloatingMiniPlayer ? VyroTheme.accent : .white.opacity(0.92),
+                            helpText: "Floating Mini-Player (Always on Top)"
+                        ) {
+                            onToggleMiniPlayer()
+                        }
+
+                        OSCIconButton(
+                            symbol: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                            size: 14,
+                            width: 32,
+                            height: 32,
+                            helpText: "Toggle Fullscreen"
+                        ) {
+                            onToggleFullscreen()
                         }
                     }
-                )
-
-                Button {
-                    appState.showRemainingTime.toggle()
-                } label: {
-                    let current = isScrubbing ? scrubPosition : mpv.position
-                    let rightText = appState.showRemainingTime
-                        ? "-\(MPVEngine.formatTime(max(0, mpv.duration - current)))"
-                        : MPVEngine.formatTime(mpv.duration)
-                    Text(rightText)
-                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .frame(minWidth: 66, minHeight: 28, alignment: .trailing)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help("Toggle remaining / total duration")
+            } else {
+                HStack(spacing: 12) {
+                    // Left: Volume icon + capsule slider
+                    HStack(spacing: 8) {
+                        OSCIconButton(
+                            symbol: volumeIconName,
+                            size: 16,
+                            width: 36,
+                            height: 36
+                        ) {
+                            mpv.toggleMute()
+                        }
+
+                        VyroPillSlider(
+                            value: Binding(
+                                get: { mpv.isMuted ? 0 : mpv.volume },
+                                set: { mpv.setVolume($0) }
+                            ),
+                            range: 0...150
+                        )
+                        .frame(width: 144)
+                    }
+
+                    Spacer(minLength: 10)
+
+                    // Center: Transport buttons with generous click targets
+                    HStack(spacing: 6) {
+                        OSCIconButton(symbol: "backward.end.fill", size: 17, width: 38, height: 38) {
+                            appState.playPrevious()
+                        }
+                        OSCIconButton(symbol: "gobackward.10", size: 19, width: 40, height: 38) {
+                            mpv.seek(by: -10)
+                        }
+                        OSCIconButton(
+                            symbol: mpv.isPaused ? "play.fill" : "pause.fill",
+                            size: 24,
+                            width: 48,
+                            height: 42
+                        ) {
+                            mpv.togglePlayPause()
+                        }
+                        OSCIconButton(symbol: "goforward.10", size: 19, width: 40, height: 38) {
+                            mpv.seek(by: 10)
+                        }
+                        OSCIconButton(symbol: "forward.end.fill", size: 17, width: 38, height: 38) {
+                            appState.playNext()
+                        }
+                    }
+
+                    Spacer(minLength: 10)
+
+                    // Right: Speed badge, Gear (Inspector), PiP / Mini-Player, Fullscreen
+                    HStack(spacing: 4) {
+                        if abs(mpv.speed - 1.0) > 0.01 {
+                            Text(PlaybackSpeedPresets.label(for: mpv.speed))
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundStyle(VyroTheme.accent)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(VyroTheme.accent.opacity(0.18)))
+                        }
+
+                        OSCIconButton(
+                            symbol: "gearshape.fill",
+                            size: 16,
+                            width: 36,
+                            height: 36,
+                            tint: showInspector ? VyroTheme.accent : .white.opacity(0.92),
+                            helpText: "Playback, Speed, Ambient, Audio, Subtitles, Video & Glass"
+                        ) {
+                            withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                                showInspector.toggle()
+                            }
+                        }
+
+                        OSCIconButton(
+                            symbol: appState.isFloatingMiniPlayer ? "pip.exit" : "pip.enter",
+                            size: 16,
+                            width: 36,
+                            height: 36,
+                            tint: appState.isFloatingMiniPlayer ? VyroTheme.accent : .white.opacity(0.92),
+                            helpText: "Floating Mini-Player (Always on Top)"
+                        ) {
+                            onToggleMiniPlayer()
+                        }
+
+                        OSCIconButton(
+                            symbol: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                            size: 15,
+                            width: 36,
+                            height: 36,
+                            helpText: "Toggle Fullscreen"
+                        ) {
+                            onToggleFullscreen()
+                        }
+                    }
+                }
             }
+
+            // Bottom timeline seekbar row (isolated observer of `mpv.clock` so ticks never redraw the whole OSC)
+            TimelineBarView(
+                clock: mpv.clock,
+                mpv: mpv,
+                appState: appState,
+                isCompact: isCompact,
+                isScrubbing: $isScrubbing,
+                scrubPosition: $scrubPosition,
+                lastDragSeekTime: $lastDragSeekTime
+            )
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 13)
-        .frame(maxWidth: 790)
+        .padding(.horizontal, isCompact ? 12 : 20)
+        .padding(.vertical, isCompact ? 10 : 13)
+        .frame(maxWidth: min(790, max(280, availableWidth - (isCompact ? 20 : 56))))
         .vyroGlass(glassSettings)
     }
 
@@ -369,6 +422,72 @@ struct VyroPillSlider: View {
             await MainActor.run {
                 self.previewImage = img
             }
+        }
+    }
+}
+
+/// Isolated timeline row observing `MPVPlaybackClock` directly so playback time updates
+/// never trigger re-renders of `PlayerWindowView`, `PlayerInspectorPopover`, or the OSC controls.
+private struct TimelineBarView: View {
+    @ObservedObject var clock: MPVPlaybackClock
+    let mpv: MPVEngine
+    @ObservedObject var appState: AppState
+    let isCompact: Bool
+    @Binding var isScrubbing: Bool
+    @Binding var scrubPosition: Double
+    @Binding var lastDragSeekTime: TimeInterval
+
+    var body: some View {
+        HStack(spacing: isCompact ? 8 : 14) {
+            Text(MPVEngine.formatTime(isScrubbing ? scrubPosition : clock.position))
+                .font(.system(size: isCompact ? 11 : 12.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(minWidth: isCompact ? 38 : 52, alignment: .leading)
+
+            VyroPillSlider(
+                value: Binding(
+                    get: { isScrubbing ? scrubPosition : clock.position },
+                    set: { newValue in
+                        scrubPosition = newValue
+                        if isScrubbing {
+                            let now = Date.timeIntervalSinceReferenceDate
+                            if now - lastDragSeekTime >= 0.05 {
+                                lastDragSeekTime = now
+                                mpv.seek(to: newValue, exact: false)
+                            }
+                        }
+                    }
+                ),
+                range: 0...max(mpv.duration, 1),
+                chapterPositions: mpv.chapters.map { $0.time },
+                previewMediaPath: mpv.currentPath,
+                duration: mpv.duration,
+                onEditingChanged: { editing in
+                    if editing {
+                        scrubPosition = clock.position
+                        isScrubbing = true
+                    } else {
+                        mpv.seek(to: scrubPosition, exact: false)
+                        isScrubbing = false
+                    }
+                }
+            )
+
+            Button {
+                appState.showRemainingTime.toggle()
+            } label: {
+                let current = isScrubbing ? scrubPosition : clock.position
+                let rightText = appState.showRemainingTime
+                    ? "-\(MPVEngine.formatTime(max(0, mpv.duration - current)))"
+                    : MPVEngine.formatTime(mpv.duration)
+                Text(rightText)
+                    .font(.system(size: isCompact ? 11 : 12.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(minWidth: isCompact ? 48 : 66, minHeight: 28, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Toggle remaining / total duration")
         }
     }
 }

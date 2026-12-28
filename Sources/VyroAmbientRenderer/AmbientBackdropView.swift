@@ -19,6 +19,7 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
     private var smoothedBuffer: [Float]
     private var incomingTexture: MTLTexture?
     private let lock = NSLock()
+    private let processQueue = DispatchQueue(label: "com.vyro.ambient.process", qos: .userInitiated)
 
     public var parameters: AmbientParameters = AmbientMode.balanced.presetParameters
     public var isEnabled: Bool = true
@@ -55,9 +56,24 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     /// Feeds a downsampled RGBA8 frame (128x72), crops out empty/black bars, snaps instantly on scene cuts/seeks,
-    /// and updates the Metal backdrop immediately on the same frame.
+    /// and updates the Metal backdrop off the main thread so playback never stalls UI dragging.
     public func ingestFrameRGBA(_ bytes: UnsafePointer<UInt8>, width: Int, height: Int, flipVertically: Bool = false) {
         guard width == Self.sampleWidth, height == Self.sampleHeight else { return }
+        let byteCount = width * height * 4
+        let copy = Data(bytes: bytes, count: byteCount)
+        processQueue.async { [weak self] in
+            self?.processFrameData(copy, width: width, height: height, flipVertically: flipVertically)
+        }
+    }
+
+    private func processFrameData(_ data: Data, width: Int, height: Int, flipVertically: Bool) {
+        data.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            self.processFrameRGBA(bytes, width: width, height: height, flipVertically: flipVertically)
+        }
+    }
+
+    private func processFrameRGBA(_ bytes: UnsafePointer<UInt8>, width: Int, height: Int, flipVertically: Bool) {
         let baseAlpha = Float(min(max(parameters.smoothing, 0.25), 1.0))
         let pixelCount = width * height
 
@@ -271,14 +287,22 @@ public struct AmbientBackdropView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: MTKView, context: Context) {
         let wasEnabled = renderer.isEnabled
+        let paramsChanged = renderer.parameters != parameters
+        let enabledChanged = wasEnabled != isEnabled
+
         renderer.targetView = nsView
         renderer.parameters = parameters
         renderer.isEnabled = isEnabled
         nsView.isHidden = !isEnabled
-        if isEnabled {
-            nsView.setNeedsDisplay(nsView.bounds)
-        } else if wasEnabled {
-            renderer.clear()
+
+        // Only force a Metal redraw when Ambient settings/enabled state actually changed,
+        // never on unrelated SwiftUI drag or overlay updates.
+        if enabledChanged || paramsChanged {
+            if isEnabled {
+                nsView.setNeedsDisplay(nsView.bounds)
+            } else if wasEnabled {
+                renderer.clear()
+            }
         }
     }
 }

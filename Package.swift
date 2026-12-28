@@ -70,7 +70,9 @@ let package = Package(
             path: "Sources/VyroMediaLibrary",
             linkerSettings: [
                 .linkedFramework("AVFoundation"),
-                .linkedFramework("CoreServices")
+                .linkedFramework("CoreServices"),
+                .linkedFramework("Network"),
+                .linkedFramework("Security")
             ]
         ),
         .executableTarget(

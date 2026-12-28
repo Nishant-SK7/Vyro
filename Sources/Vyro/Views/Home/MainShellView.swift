@@ -18,34 +18,39 @@ struct MainShellView: View {
             sidebar
                 .frame(width: 232)
 
-            // Main content area
+            // Main content area (switches cleanly to Infuse-style Detail View when an item is selected)
             ZStack(alignment: .topTrailing) {
                 VyroTheme.canvas
                     .ignoresSafeArea()
 
-                ScrollView {
-                    Group {
-                        switch appState.selectedDestination {
-                        case .home:
-                            HomeView()
-                        case .library(let category):
-                            LibraryView(selectedCategory: category)
-                        case .files:
-                            FilesBrowserView()
-                        case .playlists:
-                            PlaylistsView()
-                        case .network:
-                            NetworkView()
+                if let detailEntry = appState.selectedDetailEntry {
+                    MediaDetailView(entry: detailEntry)
+                        .transition(.opacity)
+                } else {
+                    ScrollView {
+                        Group {
+                            switch appState.selectedDestination {
+                            case .home:
+                                HomeView()
+                            case .library(let category):
+                                LibraryView(selectedCategory: category)
+                            case .files:
+                                FilesBrowserView()
+                            case .playlists:
+                                PlaylistsView()
+                            case .network:
+                                NetworkView()
+                            }
                         }
+                        .padding(.horizontal, 28)
+                        .padding(.top, 54)
+                        .padding(.bottom, 32)
+                        .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 12, left: 0, bottom: 14, right: 3)))
                     }
-                    .padding(.horizontal, 28)
-                    .padding(.top, 54)
-                    .padding(.bottom, 32)
-                    .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 12, left: 0, bottom: 14, right: 3)))
-                }
 
-                // Top header bar with title + glass Sort/Refresh pill
-                topToolbar
+                    // Top header bar with title + glass Sort/Refresh pill
+                    topToolbar
+                }
             }
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .clipped()
@@ -239,9 +244,10 @@ struct MainShellView: View {
     }
 
     private func sidebarItem(_ title: String, icon: String, destination: SidebarDestination) -> some View {
-        let isSelected = appState.selectedDestination == destination
+        let isSelected = appState.selectedDestination == destination && appState.selectedDetailEntry == nil
         return Button {
             withAnimation(glassSettings.animation(VyroTheme.snappySpring)) {
+                appState.selectedDetailEntry = nil
                 appState.selectedDestination = destination
             }
         } label: {
@@ -302,6 +308,7 @@ struct MainShellView: View {
                 Button {
                     library.rescan()
                     appState.reloadPersistenceLists()
+                    appState.metadataService.enqueueSync(items: library.items)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 13, weight: .semibold))
@@ -400,11 +407,11 @@ struct MainShellView: View {
 /// Native titlebar drag strip for the Home shell.
 /// Double-click Fill is handled by `installTitleBarDoubleClickMonitor()` so NSTitlebarContainerView
 /// under `.hiddenTitleBar` can never swallow double-clicks.
-private final class HomeTitleBarDragNSView: NSView {
+final class HomeTitleBarDragNSView: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
 }
 
-private struct HomeTitleBarDragArea: NSViewRepresentable {
+struct HomeTitleBarDragArea: NSViewRepresentable {
     func makeNSView(context: Context) -> HomeTitleBarDragNSView {
         HomeTitleBarDragNSView()
     }

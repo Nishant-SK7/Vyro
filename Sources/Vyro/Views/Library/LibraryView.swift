@@ -1,14 +1,20 @@
+import SwiftUI
 import VyroDesignSystem
 import VyroMediaLibrary
-import SwiftUI
+import VyroPersistence
 
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var library: MediaLibraryService
+    @EnvironmentObject private var metadataService: MetadataService
     @State var selectedCategory: MediaCategory
 
-    private var filteredItems: [MediaItem] {
-        library.sortedItems(category: selectedCategory, sort: appState.sortOption, query: appState.searchQuery)
+    private var statesByPath: [String: PlaybackStateRecord] {
+        Dictionary(uniqueKeysWithValues: appState.recentStates.map { ($0.mediaPath, $0) })
+    }
+
+    private var filteredEntries: [LibraryEntry] {
+        appState.groupedEntries(category: selectedCategory, sort: appState.sortOption, query: appState.searchQuery)
     }
 
     var body: some View {
@@ -35,12 +41,12 @@ struct LibraryView: View {
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                Text("\(filteredItems.count) items")
+                Text("\(filteredEntries.count) titles")
                     .font(.system(size: 12))
                     .foregroundStyle(VyroTheme.textTertiary)
             }
 
-            if filteredItems.isEmpty {
+            if filteredEntries.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "film.stack")
                         .font(.system(size: 38))
@@ -54,13 +60,11 @@ struct LibraryView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 80)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 280), spacing: 18)], spacing: 22) {
-                    ForEach(filteredItems) { item in
-                        let state = appState.recentStates.first { $0.mediaPath == item.path }
-                        MediaCardView(
-                            item: item,
-                            progress: state?.progress ?? 0,
-                            isWatched: state?.hasBeenWatched ?? false,
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 152, maximum: 190), spacing: 18)], spacing: 22) {
+                    ForEach(filteredEntries) { entry in
+                        EntryPosterCardView(
+                            entry: entry,
+                            statesByPath: statesByPath,
                             cardWidth: nil
                         )
                     }

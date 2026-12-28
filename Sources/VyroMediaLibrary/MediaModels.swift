@@ -30,6 +30,14 @@ public struct MediaItem: Identifiable, Equatable, Hashable {
     public let fileSize: Int64
     public let dateModified: Date
     public let category: MediaCategory
+    public let seasonNumber: Int?
+    public let episodeNumber: Int?
+    public let parsedResolution: String?
+    public let showKey: String?
+
+    public var isTVEpisode: Bool {
+        seasonNumber != nil && episodeNumber != nil
+    }
 
     public init(
         url: URL,
@@ -40,7 +48,11 @@ public struct MediaItem: Identifiable, Equatable, Hashable {
         folderPath: String,
         fileSize: Int64,
         dateModified: Date,
-        category: MediaCategory
+        category: MediaCategory,
+        seasonNumber: Int? = nil,
+        episodeNumber: Int? = nil,
+        parsedResolution: String? = nil,
+        showKey: String? = nil
     ) {
         self.url = url
         self.path = path
@@ -51,6 +63,10 @@ public struct MediaItem: Identifiable, Equatable, Hashable {
         self.fileSize = fileSize
         self.dateModified = dateModified
         self.category = category
+        self.seasonNumber = seasonNumber
+        self.episodeNumber = episodeNumber
+        self.parsedResolution = parsedResolution
+        self.showKey = showKey
     }
 
     public static let supportedExtensions: Set<String> = [

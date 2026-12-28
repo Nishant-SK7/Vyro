@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import SwiftUI
 import VyroAmbientRenderer
 import VyroDesignSystem
 import VyroMediaLibrary
@@ -24,12 +25,15 @@ public final class AppState: ObservableObject {
     public let database: VyroDatabase?
     public let permissionManager: FolderPermissionManager
     public let libraryService: MediaLibraryService
+    public let metadataService: MetadataService
     public let mpv: MPVEngine
     public let ambientRenderer: AmbientMetalRenderer
     public let glassSettings: GlassSettings
     public let ambientSettings: AmbientSettings
 
     @Published public var selectedDestination: SidebarDestination = .home
+    @Published public var selectedDetailEntry: LibraryEntry?
+    @Published public var favouriteKeys: Set<String> = []
     @Published public var searchQuery: String = ""
     @Published public var sortOption: MediaSortOption = .titleAsc
     @Published public var isPlayerPresented: Bool = false
@@ -58,6 +62,7 @@ public final class AppState: ObservableObject {
         let perms = FolderPermissionManager(store: db)
         self.permissionManager = perms
         self.libraryService = MediaLibraryService(permissionManager: perms)
+        self.metadataService = MetadataService(database: db)
         self.mpv = MPVEngine()
         self.ambientRenderer = AmbientMetalRenderer()
         self.glassSettings = GlassSettings()
@@ -69,6 +74,14 @@ public final class AppState: ObservableObject {
                 self?.reloadPersistenceLists()
             }
         }
+
+        // Automatically queue offline-first background metadata fetches whenever library items update.
+        libraryService.$items
+            .receive(on: RunLoop.main)
+            .sink { [weak self] scanned in
+                self?.metadataService.enqueueSync(items: scanned)
+            }
+            .store(in: &cancellables)
 
         wireMPVCallbacks()
         wireMediaKeys()
@@ -158,9 +171,44 @@ public final class AppState: ObservableObject {
         }
         playlists = database?.loadPlaylists() ?? []
         networkConnections = database?.loadNetworkConnections() ?? []
+        favouriteKeys = database?.loadFavouriteKeys() ?? []
     }
 
-    public func openMediaItem(_ item: MediaItem, queue: [MediaItem]? = nil) {
+    public func toggleFavourite(key: String) {
+        let nowFav = !favouriteKeys.contains(key)
+        if nowFav {
+            favouriteKeys.insert(key)
+        } else {
+            favouriteKeys.remove(key)
+        }
+        database?.setFavourite(itemKey: key, isFavourite: nowFav)
+    }
+
+    public func groupedEntries(category: MediaCategory = .all, sort: MediaSortOption? = nil, query: String? = nil) -> [LibraryEntry] {
+        LibraryGrouper.group(
+            items: libraryService.items,
+            links: metadataService.links,
+            metadataByID: metadataService.metadataByID,
+            episodesByMetadataID: metadataService.episodesByMetadataID,
+            sort: sort ?? sortOption,
+            category: category,
+            query: query ?? searchQuery
+        )
+    }
+
+    public func openDetail(_ entry: LibraryEntry) {
+        withAnimation(glassSettings.animation(VyroTheme.standardSpring)) {
+            selectedDetailEntry = entry
+        }
+    }
+
+    public func closeDetail() {
+        withAnimation(glassSettings.animation(VyroTheme.standardSpring)) {
+            selectedDetailEntry = nil
+        }
+    }
+
+    public func openMediaItem(_ item: MediaItem, queue: [MediaItem]? = nil, startFromBeginning: Bool = false) {
         guard permissionManager.hasAccess(to: item.url) else {
             permissionManager.requestPermissionPrompt(for: item.url.deletingLastPathComponent())
             return
@@ -172,7 +220,7 @@ public final class AppState: ObservableObject {
             activeQueue = [item]
             activeQueueIndex = 0
         }
-        let saved = database?.loadPlaybackState(for: item.path)
+        let saved = startFromBeginning ? nil : database?.loadPlaybackState(for: item.path)
         let resume = (saved?.hasBeenWatched == false) ? (saved?.lastPosition ?? 0) : 0
         mpv.load(path: item.path, title: item.title, resumeAt: resume)
         isPlayerPresented = true

@@ -194,6 +194,137 @@ do {
     print("FAIL VyroDatabase error: \(error)")
 }
 
+// 6. FilenameParser checks (including real-world movie & TV examples)
+do {
+    let spidey = FilenameParser.parse(fileName: "Spider-Man.Into.the.Spider-Verse.2018.720p.BluRay.Hindi.English.DD5.1.x264.ESubs..mkv")
+    expect(spidey.kind == .movie, "spider-verse should parse as movie")
+    expect(spidey.title == "Spider-Man Into the Spider-Verse", "got movie title: \(spidey.title)")
+    expect(spidey.year == 2018, "spider-verse year == 2018")
+    expect(spidey.resolution == "720p", "spider-verse resolution == 720p")
+
+    let hp1 = FilenameParser.parse(fileName: "Harry.Potter.and.the.Philosophers.Stone.S01E01.1080p.WEB-DL.Hindi.2.0-English.5.1.ESub.x264-HDHub4u.Ms (1).mkv")
+    expect(hp1.kind == .episode, "HP S01E01 should parse as episode")
+    expect(hp1.seasonNumber == 1 && hp1.episodeNumber == 1, "HP S01E01 season/ep mismatch")
+    expect(hp1.resolution == "1080p", "HP resolution == 1080p")
+    expect(hp1.fallbackTitles.contains("Harry Potter"), "HP fallback titles should include 'Harry Potter', got: \(hp1.fallbackTitles)")
+
+    let hp2 = FilenameParser.parse(fileName: "Harry.Potter.and.the.Philosophers.Stone.S01E02.1080p.WEB-DL.mkv")
+    expect(hp2.kind == .episode && hp2.seasonNumber == 1 && hp2.episodeNumber == 2, "HP S01E02 mismatch")
+    expect(hp1.normalizedShowKey == hp2.normalizedShowKey, "HP episodes share same normalizedShowKey")
+
+    let xEp = FilenameParser.parse(fileName: "Breaking.Bad.2x05.720p.mkv")
+    expect(xEp.kind == .episode && xEp.seasonNumber == 2 && xEp.episodeNumber == 5, "2x05 pattern mismatch")
+
+    let anime = FilenameParser.parse(fileName: "[SubsPlease] Frieren - 03 (1080p) [ABCD1234].mkv")
+    expect(anime.kind == .episode && anime.title == "Frieren" && anime.episodeNumber == 3, "anime dash pattern mismatch: \(anime)")
+    print("✓ FilenameParser checks completed")
+}
+
+// 7. Offline Metadata DB & LibraryGrouper checks
+do {
+    let tmpDB = FileManager.default.temporaryDirectory.appendingPathComponent("vyro_meta_\(UUID().uuidString).sqlite")
+    defer {
+        try? FileManager.default.removeItem(at: tmpDB)
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: tmpDB.path + "-wal"))
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: tmpDB.path + "-shm"))
+    }
+    let db = try VyroDatabase(path: tmpDB.path)
+
+    let showMeta = MediaMetadataRecord(
+        id: "tvmaze:tv:999",
+        kind: .tvShow,
+        provider: .tvmaze,
+        externalID: "999",
+        title: "Harry Potter",
+        overview: "Ten years after being placed with his relatives...",
+        year: 2026,
+        genres: ["Fantasy", "Adventure"],
+        tmdbRating: 82,
+        totalSeasons: 1,
+        totalEpisodes: 2
+    )
+    let ep1Meta = MediaEpisodeRecord(metadataID: showMeta.id, seasonNumber: 1, episodeNumber: 1, title: "The Boy Who Lived", runtimeMinutes: 62)
+    let ep2Meta = MediaEpisodeRecord(metadataID: showMeta.id, seasonNumber: 1, episodeNumber: 2, title: "The Sorting Hat", runtimeMinutes: 58)
+    let cast1 = MediaCastRecord(metadataID: showMeta.id, name: "Dominic McLaughlin", role: "Harry Potter", isCrew: false, sortOrder: 0)
+    db.saveMediaMetadata(showMeta, episodes: [ep1Meta, ep2Meta], cast: [cast1])
+
+    let link1 = MediaMetadataLink(mediaPath: "/Downloads/hp_s01e01.mkv", metadataID: showMeta.id, seasonNumber: 1, episodeNumber: 1)
+    let link2 = MediaMetadataLink(mediaPath: "/Downloads/hp_s01e02.mkv", metadataID: showMeta.id, seasonNumber: 1, episodeNumber: 2)
+    db.saveMediaMetadataLink(link2)
+    db.saveMediaMetadataLink(link1)
+
+    let bundle = db.loadResolvedBundle(for: "/Downloads/hp_s01e01.mkv")
+    expect(bundle?.metadata.title == "Harry Potter", "bundle metadata title")
+    expect(bundle?.episodes.count == 2, "bundle episodes count")
+    expect(bundle?.cast.first?.name == "Dominic McLaughlin", "bundle cast loaded")
+    expect(db.countMatchedMetadata() == 1, "matched count == 1")
+
+    db.setFavourite(itemKey: "series:\(showMeta.id)", isFavourite: true)
+    expect(db.loadFavouriteKeys().contains("series:\(showMeta.id)"), "favourite saved")
+    db.setFavourite(itemKey: "series:\(showMeta.id)", isFavourite: false)
+    expect(!db.loadFavouriteKeys().contains("series:\(showMeta.id)"), "favourite removed")
+
+    // Verify grouping merges both episodes under ONE series entry sorted S1E1 -> S1E2!
+    let item2 = MediaItem(
+        url: URL(fileURLWithPath: "/Downloads/hp_s01e02.mkv"),
+        path: "/Downloads/hp_s01e02.mkv",
+        fileName: "hp_s01e02.mkv",
+        title: "Harry Potter",
+        folderPath: "/Downloads",
+        fileSize: 1000,
+        dateModified: Date(),
+        category: .tvShows,
+        seasonNumber: 1,
+        episodeNumber: 2,
+        showKey: "harry-potter"
+    )
+    let item1 = MediaItem(
+        url: URL(fileURLWithPath: "/Downloads/hp_s01e01.mkv"),
+        path: "/Downloads/hp_s01e01.mkv",
+        fileName: "hp_s01e01.mkv",
+        title: "Harry Potter",
+        folderPath: "/Downloads",
+        fileSize: 1000,
+        dateModified: Date(),
+        category: .tvShows,
+        seasonNumber: 1,
+        episodeNumber: 1,
+        showKey: "harry-potter"
+    )
+    let movie = MediaItem(
+        url: URL(fileURLWithPath: "/Downloads/spider.mkv"),
+        path: "/Downloads/spider.mkv",
+        fileName: "spider.mkv",
+        title: "Spider-Man: Into the Spider-Verse",
+        year: "2018",
+        folderPath: "/Downloads",
+        fileSize: 2000,
+        dateModified: Date(),
+        category: .films
+    )
+
+    let grouped = LibraryGrouper.group(
+        items: [item2, movie, item1],
+        links: db.loadAllMetadataLinks(),
+        metadataByID: db.loadAllMediaMetadata(),
+        episodesByMetadataID: [showMeta.id: db.loadEpisodes(for: showMeta.id)],
+        sort: .titleAsc
+    )
+    expect(grouped.count == 2, "expected 2 grouped entries (1 series + 1 movie), got \(grouped.count)")
+    if case .series(_, let title, _, let eps) = grouped.first {
+        expect(title == "Harry Potter", "grouped series title == Harry Potter")
+        expect(eps.count == 2, "series holds both episodes")
+        expect(eps[0].episodeNumber == 1 && eps[0].displayTitle == "The Boy Who Lived", "ep1 ordered first with metadata name")
+        expect(eps[1].episodeNumber == 2 && eps[1].displayTitle == "The Sorting Hat", "ep2 ordered second with metadata name")
+    } else {
+        expect(false, "first grouped entry should be Harry Potter series")
+    }
+    print("✓ Offline Metadata DB & LibraryGrouper checks completed")
+} catch {
+    failed += 1
+    print("FAIL Metadata DB / Grouper error: \(error)")
+}
+
 print("\nRESULT: \(passed) passed, \(failed) failed")
 if failed > 0 {
     exit(1)

@@ -299,6 +299,68 @@ public final class VyroDatabase: AllowedFolderStore {
             is_anonymous INTEGER NOT NULL DEFAULT 0,
             last_connected_at REAL
         );
+        CREATE TABLE IF NOT EXISTS media_metadata (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            external_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            title TEXT NOT NULL,
+            original_title TEXT NOT NULL DEFAULT '',
+            tagline TEXT NOT NULL DEFAULT '',
+            overview TEXT NOT NULL DEFAULT '',
+            year INTEGER,
+            release_date TEXT,
+            runtime_minutes INTEGER,
+            certification TEXT,
+            genres TEXT NOT NULL DEFAULT '',
+            tmdb_rating INTEGER,
+            imdb_rating REAL,
+            rotten_tomatoes_rating INTEGER,
+            audience_rating INTEGER,
+            poster_local_path TEXT,
+            backdrop_local_path TEXT,
+            logo_local_path TEXT,
+            total_seasons INTEGER,
+            total_episodes INTEGER,
+            fetched_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS media_metadata_links (
+            media_path TEXT PRIMARY KEY,
+            metadata_id TEXT NOT NULL,
+            season_number INTEGER,
+            episode_number INTEGER,
+            updated_at REAL NOT NULL,
+            FOREIGN KEY(metadata_id) REFERENCES media_metadata(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_metadata_links_id ON media_metadata_links(metadata_id);
+        CREATE TABLE IF NOT EXISTS media_episodes (
+            metadata_id TEXT NOT NULL,
+            season_number INTEGER NOT NULL,
+            episode_number INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            overview TEXT NOT NULL DEFAULT '',
+            air_date TEXT,
+            runtime_minutes INTEGER,
+            rating REAL,
+            still_local_path TEXT,
+            PRIMARY KEY(metadata_id, season_number, episode_number),
+            FOREIGN KEY(metadata_id) REFERENCES media_metadata(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS media_cast (
+            metadata_id TEXT NOT NULL,
+            sort_order INTEGER NOT NULL,
+            is_crew INTEGER NOT NULL DEFAULT 0,
+            name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT '',
+            profile_local_path TEXT,
+            PRIMARY KEY(metadata_id, is_crew, sort_order),
+            FOREIGN KEY(metadata_id) REFERENCES media_metadata(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS media_favourites (
+            item_key TEXT PRIMARY KEY,
+            created_at REAL NOT NULL
+        );
         """)
     }
 
@@ -740,5 +802,418 @@ public final class VyroDatabase: AllowedFolderStore {
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, id)
         sqlite3_step(stmt)
+    }
+
+    // MARK: - Offline Metadata Cache & Series Links
+
+    private func bindOptionalText(_ stmt: OpaquePointer?, _ index: Int32, _ value: String?) {
+        if let value {
+            bindText(stmt, index, value)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func bindOptionalInt(_ stmt: OpaquePointer?, _ index: Int32, _ value: Int?) {
+        if let value {
+            sqlite3_bind_int(stmt, index, Int32(value))
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func bindOptionalDouble(_ stmt: OpaquePointer?, _ index: Int32, _ value: Double?) {
+        if let value {
+            sqlite3_bind_double(stmt, index, value)
+        } else {
+            sqlite3_bind_null(stmt, index)
+        }
+    }
+
+    private func columnOptionalText(_ stmt: OpaquePointer?, _ index: Int32) -> String? {
+        sqlite3_column_type(stmt, index) == SQLITE_NULL ? nil : columnText(stmt, index)
+    }
+
+    private func columnOptionalInt(_ stmt: OpaquePointer?, _ index: Int32) -> Int? {
+        sqlite3_column_type(stmt, index) == SQLITE_NULL ? nil : Int(sqlite3_column_int(stmt, index))
+    }
+
+    private func columnOptionalDouble(_ stmt: OpaquePointer?, _ index: Int32) -> Double? {
+        sqlite3_column_type(stmt, index) == SQLITE_NULL ? nil : sqlite3_column_double(stmt, index)
+    }
+
+    public func saveMediaMetadata(
+        _ record: MediaMetadataRecord,
+        episodes: [MediaEpisodeRecord] = [],
+        cast: [MediaCastRecord] = []
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return }
+        exec("BEGIN IMMEDIATE TRANSACTION;")
+        defer { exec("COMMIT;") }
+
+        var stmt: OpaquePointer?
+        let sql = """
+        INSERT OR REPLACE INTO media_metadata (
+            id, kind, provider, external_id, status, title, original_title, tagline, overview,
+            year, release_date, runtime_minutes, certification, genres,
+            tmdb_rating, imdb_rating, rotten_tomatoes_rating, audience_rating,
+            poster_local_path, backdrop_local_path, logo_local_path,
+            total_seasons, total_episodes, fetched_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            bindText(stmt, 1, record.id)
+            bindText(stmt, 2, record.kind.rawValue)
+            bindText(stmt, 3, record.provider.rawValue)
+            bindText(stmt, 4, record.externalID)
+            bindText(stmt, 5, record.status.rawValue)
+            bindText(stmt, 6, record.title)
+            bindText(stmt, 7, record.originalTitle)
+            bindText(stmt, 8, record.tagline)
+            bindText(stmt, 9, record.overview)
+            bindOptionalInt(stmt, 10, record.year)
+            bindOptionalText(stmt, 11, record.releaseDate)
+            bindOptionalInt(stmt, 12, record.runtimeMinutes)
+            bindOptionalText(stmt, 13, record.certification)
+            let genresJSON = (try? String(data: JSONEncoder().encode(record.genres), encoding: .utf8)) ?? "[]"
+            bindText(stmt, 14, genresJSON)
+            bindOptionalInt(stmt, 15, record.tmdbRating)
+            bindOptionalDouble(stmt, 16, record.imdbRating)
+            bindOptionalInt(stmt, 17, record.rottenTomatoesRating)
+            bindOptionalInt(stmt, 18, record.audienceRating)
+            bindOptionalText(stmt, 19, record.posterLocalPath)
+            bindOptionalText(stmt, 20, record.backdropLocalPath)
+            bindOptionalText(stmt, 21, record.logoLocalPath)
+            bindOptionalInt(stmt, 22, record.totalSeasons)
+            bindOptionalInt(stmt, 23, record.totalEpisodes)
+            sqlite3_bind_double(stmt, 24, record.fetchedAt.timeIntervalSince1970)
+            sqlite3_step(stmt)
+            sqlite3_finalize(stmt)
+        }
+
+        if !episodes.isEmpty {
+            var epStmt: OpaquePointer?
+            let epSQL = """
+            INSERT OR REPLACE INTO media_episodes (
+                metadata_id, season_number, episode_number, title, overview,
+                air_date, runtime_minutes, rating, still_local_path
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            if sqlite3_prepare_v2(db, epSQL, -1, &epStmt, nil) == SQLITE_OK {
+                for ep in episodes {
+                    sqlite3_reset(epStmt)
+                    sqlite3_clear_bindings(epStmt)
+                    bindText(epStmt, 1, record.id)
+                    sqlite3_bind_int(epStmt, 2, Int32(ep.seasonNumber))
+                    sqlite3_bind_int(epStmt, 3, Int32(ep.episodeNumber))
+                    bindText(epStmt, 4, ep.title)
+                    bindText(epStmt, 5, ep.overview)
+                    bindOptionalText(epStmt, 6, ep.airDate)
+                    bindOptionalInt(epStmt, 7, ep.runtimeMinutes)
+                    bindOptionalDouble(epStmt, 8, ep.rating)
+                    bindOptionalText(epStmt, 9, ep.stillLocalPath)
+                    sqlite3_step(epStmt)
+                }
+                sqlite3_finalize(epStmt)
+            }
+        }
+
+        if !cast.isEmpty {
+            var delStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM media_cast WHERE metadata_id = ?;", -1, &delStmt, nil) == SQLITE_OK {
+                bindText(delStmt, 1, record.id)
+                sqlite3_step(delStmt)
+                sqlite3_finalize(delStmt)
+            }
+            var castStmt: OpaquePointer?
+            let castSQL = """
+            INSERT OR REPLACE INTO media_cast (
+                metadata_id, sort_order, is_crew, name, role, profile_local_path
+            ) VALUES (?, ?, ?, ?, ?, ?);
+            """
+            if sqlite3_prepare_v2(db, castSQL, -1, &castStmt, nil) == SQLITE_OK {
+                for person in cast {
+                    sqlite3_reset(castStmt)
+                    sqlite3_clear_bindings(castStmt)
+                    bindText(castStmt, 1, record.id)
+                    sqlite3_bind_int(castStmt, 2, Int32(person.sortOrder))
+                    sqlite3_bind_int(castStmt, 3, person.isCrew ? 1 : 0)
+                    bindText(castStmt, 4, person.name)
+                    bindText(castStmt, 5, person.role)
+                    bindOptionalText(castStmt, 6, person.profileLocalPath)
+                    sqlite3_step(castStmt)
+                }
+                sqlite3_finalize(castStmt)
+            }
+        }
+    }
+
+    public func saveMediaMetadataLink(_ link: MediaMetadataLink) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        let sql = """
+        INSERT OR REPLACE INTO media_metadata_links (
+            media_path, metadata_id, season_number, episode_number, updated_at
+        ) VALUES (?, ?, ?, ?, ?);
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, link.mediaPath)
+        bindText(stmt, 2, link.metadataID)
+        bindOptionalInt(stmt, 3, link.seasonNumber)
+        bindOptionalInt(stmt, 4, link.episodeNumber)
+        sqlite3_bind_double(stmt, 5, link.updatedAt.timeIntervalSince1970)
+        sqlite3_step(stmt)
+    }
+
+    public func loadMediaMetadata(id: String) -> MediaMetadataRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        let sql = """
+        SELECT id, kind, provider, external_id, status, title, original_title, tagline, overview,
+               year, release_date, runtime_minutes, certification, genres,
+               tmdb_rating, imdb_rating, rotten_tomatoes_rating, audience_rating,
+               poster_local_path, backdrop_local_path, logo_local_path,
+               total_seasons, total_episodes, fetched_at
+        FROM media_metadata WHERE id = ? LIMIT 1;
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, id)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return readMetadataRow(stmt)
+    }
+
+    public func loadAllMetadataLinks() -> [String: MediaMetadataLink] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return [:] }
+        var stmt: OpaquePointer?
+        let sql = "SELECT media_path, metadata_id, season_number, episode_number, updated_at FROM media_metadata_links;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String: MediaMetadataLink] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let link = MediaMetadataLink(
+                mediaPath: columnText(stmt, 0),
+                metadataID: columnText(stmt, 1),
+                seasonNumber: columnOptionalInt(stmt, 2),
+                episodeNumber: columnOptionalInt(stmt, 3),
+                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
+            )
+            out[link.mediaPath] = link
+        }
+        return out
+    }
+
+    public func loadAllMediaMetadata() -> [String: MediaMetadataRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return [:] }
+        var stmt: OpaquePointer?
+        let sql = """
+        SELECT id, kind, provider, external_id, status, title, original_title, tagline, overview,
+               year, release_date, runtime_minutes, certification, genres,
+               tmdb_rating, imdb_rating, rotten_tomatoes_rating, audience_rating,
+               poster_local_path, backdrop_local_path, logo_local_path,
+               total_seasons, total_episodes, fetched_at
+        FROM media_metadata;
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(stmt) }
+        var out: [String: MediaMetadataRecord] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let rec = readMetadataRow(stmt)
+            out[rec.id] = rec
+        }
+        return out
+    }
+
+    public func loadEpisodes(for metadataID: String) -> [MediaEpisodeRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        let sql = """
+        SELECT metadata_id, season_number, episode_number, title, overview,
+               air_date, runtime_minutes, rating, still_local_path
+        FROM media_episodes WHERE metadata_id = ?
+        ORDER BY season_number ASC, episode_number ASC;
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, metadataID)
+        var out: [MediaEpisodeRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(
+                MediaEpisodeRecord(
+                    metadataID: columnText(stmt, 0),
+                    seasonNumber: Int(sqlite3_column_int(stmt, 1)),
+                    episodeNumber: Int(sqlite3_column_int(stmt, 2)),
+                    title: columnText(stmt, 3),
+                    overview: columnText(stmt, 4),
+                    airDate: columnOptionalText(stmt, 5),
+                    runtimeMinutes: columnOptionalInt(stmt, 6),
+                    rating: columnOptionalDouble(stmt, 7),
+                    stillLocalPath: columnOptionalText(stmt, 8)
+                )
+            )
+        }
+        return out
+    }
+
+    public func loadCast(for metadataID: String) -> [MediaCastRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        let sql = """
+        SELECT metadata_id, sort_order, is_crew, name, role, profile_local_path
+        FROM media_cast WHERE metadata_id = ?
+        ORDER BY is_crew DESC, sort_order ASC;
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, metadataID)
+        var out: [MediaCastRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(
+                MediaCastRecord(
+                    metadataID: columnText(stmt, 0),
+                    name: columnText(stmt, 3),
+                    role: columnText(stmt, 4),
+                    isCrew: sqlite3_column_int(stmt, 2) != 0,
+                    profileLocalPath: columnOptionalText(stmt, 5),
+                    sortOrder: Int(sqlite3_column_int(stmt, 1))
+                )
+            )
+        }
+        return out
+    }
+
+    public func loadResolvedBundle(for mediaPath: String) -> ResolvedMediaBundle? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        let sql = "SELECT media_path, metadata_id, season_number, episode_number, updated_at FROM media_metadata_links WHERE media_path = ? LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, mediaPath)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        let link = MediaMetadataLink(
+            mediaPath: columnText(stmt, 0),
+            metadataID: columnText(stmt, 1),
+            seasonNumber: columnOptionalInt(stmt, 2),
+            episodeNumber: columnOptionalInt(stmt, 3),
+            updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))
+        )
+        guard let metadata = loadMediaMetadata(id: link.metadataID) else { return nil }
+        return ResolvedMediaBundle(
+            metadata: metadata,
+            link: link,
+            episodes: loadEpisodes(for: metadata.id),
+            cast: loadCast(for: metadata.id)
+        )
+    }
+
+    public func deleteMetadataLink(for mediaPath: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "DELETE FROM media_metadata_links WHERE media_path = ?;", -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, mediaPath)
+        sqlite3_step(stmt)
+    }
+
+    public func clearAllMetadata() {
+        lock.lock()
+        defer { lock.unlock() }
+        exec("DELETE FROM media_metadata_links; DELETE FROM media_episodes; DELETE FROM media_cast; DELETE FROM media_metadata;")
+    }
+
+    public func countMatchedMetadata() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return 0 }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM media_metadata WHERE status = 'matched';", -1, &stmt, nil) == SQLITE_OK else { return 0 }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
+        return Int(sqlite3_column_int(stmt, 0))
+    }
+
+    // MARK: - Favourites
+
+    public func loadFavouriteKeys() -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT item_key FROM media_favourites;", -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var keys = Set<String>()
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            keys.insert(columnText(stmt, 0))
+        }
+        return keys
+    }
+
+    public func setFavourite(itemKey: String, isFavourite: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        let sql = isFavourite
+            ? "INSERT OR REPLACE INTO media_favourites (item_key, created_at) VALUES (?, ?);"
+            : "DELETE FROM media_favourites WHERE item_key = ?;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, itemKey)
+        if isFavourite {
+            sqlite3_bind_double(stmt, 2, Date().timeIntervalSince1970)
+        }
+        sqlite3_step(stmt)
+    }
+
+    private func readMetadataRow(_ stmt: OpaquePointer?) -> MediaMetadataRecord {
+        let genresStr = columnText(stmt, 13)
+        let genres = (genresStr.data(using: .utf8).flatMap {
+            try? JSONDecoder().decode([String].self, from: $0)
+        }) ?? []
+        return MediaMetadataRecord(
+            id: columnText(stmt, 0),
+            kind: MediaMetadataRecord.Kind(rawValue: columnText(stmt, 1)) ?? .movie,
+            provider: MediaMetadataRecord.Provider(rawValue: columnText(stmt, 2)) ?? .tvmaze,
+            externalID: columnText(stmt, 3),
+            status: MediaMetadataRecord.Status(rawValue: columnText(stmt, 4)) ?? .matched,
+            title: columnText(stmt, 5),
+            originalTitle: columnText(stmt, 6),
+            tagline: columnText(stmt, 7),
+            overview: columnText(stmt, 8),
+            year: columnOptionalInt(stmt, 9),
+            releaseDate: columnOptionalText(stmt, 10),
+            runtimeMinutes: columnOptionalInt(stmt, 11),
+            certification: columnOptionalText(stmt, 12),
+            genres: genres,
+            tmdbRating: columnOptionalInt(stmt, 14),
+            imdbRating: columnOptionalDouble(stmt, 15),
+            rottenTomatoesRating: columnOptionalInt(stmt, 16),
+            audienceRating: columnOptionalInt(stmt, 17),
+            posterLocalPath: columnOptionalText(stmt, 18),
+            backdropLocalPath: columnOptionalText(stmt, 19),
+            logoLocalPath: columnOptionalText(stmt, 20),
+            totalSeasons: columnOptionalInt(stmt, 21),
+            totalEpisodes: columnOptionalInt(stmt, 22),
+            fetchedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 23))
+        )
     }
 }

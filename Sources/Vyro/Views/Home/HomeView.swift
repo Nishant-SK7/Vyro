@@ -1,59 +1,66 @@
+import SwiftUI
 import VyroDesignSystem
 import VyroMediaLibrary
-import VyroPersistence
 import VyroPermissions
-import SwiftUI
+import VyroPersistence
 
 struct HomeView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var library: MediaLibraryService
+    @EnvironmentObject private var metadataService: MetadataService
     @EnvironmentObject private var permissionManager: FolderPermissionManager
 
-    private var continueWatchingItems: [(MediaItem, PlaybackStateRecord)] {
-        appState.recentStates.compactMap { state in
-            guard !state.hasBeenWatched, state.progress > 0.01 else { return nil }
-            if let item = library.items.first(where: { $0.path == state.mediaPath }) {
-                return (item, state)
-            }
-            return nil
-        }
+    private var statesByPath: [String: PlaybackStateRecord] {
+        Dictionary(uniqueKeysWithValues: appState.recentStates.map { ($0.mediaPath, $0) })
     }
 
-    private var filteredRecentMedia: [MediaItem] {
-        Array(library.sortedItems(category: .all, sort: appState.sortOption, query: appState.searchQuery).prefix(12))
+    private var allGroupedEntries: [LibraryEntry] {
+        appState.groupedEntries(category: .all, sort: appState.sortOption, query: appState.searchQuery)
+    }
+
+    private var upNextEntries: [LibraryEntry] {
+        // Keep in-progress items pinned first (most recently played), then show the rest of the scanned library
+        // so movies and series always stay visible on the top banner shelf.
+        let inProgress = allGroupedEntries
+            .filter { entry in
+                entry.orderedMediaItems.contains { pathItem in
+                    guard let st = statesByPath[pathItem.path] else { return false }
+                    return !st.hasBeenWatched && st.progress > 0.01
+                }
+            }
+            .sorted { lhs, rhs in
+                let lt = lhs.orderedMediaItems.compactMap { statesByPath[$0.path]?.updatedAt }.max() ?? .distantPast
+                let rt = rhs.orderedMediaItems.compactMap { statesByPath[$0.path]?.updatedAt }.max() ?? .distantPast
+                return lt > rt
+            }
+
+        let inProgressIDs = Set(inProgress.map(\.id))
+        let remaining = allGroupedEntries.filter { !inProgressIDs.contains($0.id) }
+        return Array((inProgress + remaining).prefix(12))
+    }
+
+    private var posterEntries: [LibraryEntry] {
+        Array(allGroupedEntries.prefix(16))
+    }
+
+    private var recentlyAddedEntries: [LibraryEntry] {
+        Array(appState.groupedEntries(category: .all, sort: .dateAddedDesc, query: appState.searchQuery).prefix(16))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
             if permissionManager.allowedFolders.isEmpty {
                 onboardingCard
-            } else {
-                // Continue Watching shelf (Infuse-style wide 16:9 cards with orange progress bar)
-                if !continueWatchingItems.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 18) {
-                            ForEach(continueWatchingItems, id: \.0.id) { item, state in
-                                MediaCardView(
-                                    item: item,
-                                    progress: state.progress,
-                                    isWatched: state.hasBeenWatched,
-                                    cardWidth: 310
-                                )
-                            }
-                        }
-                    }
-                } else if !filteredRecentMedia.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 18) {
-                            ForEach(filteredRecentMedia.prefix(4)) { item in
-                                let state = appState.recentStates.first { $0.mediaPath == item.path }
-                                MediaCardView(
-                                    item: item,
-                                    progress: state?.progress ?? 0,
-                                    isWatched: state?.hasBeenWatched ?? false,
-                                    cardWidth: 310
-                                )
-                            }
+            } else if !upNextEntries.isEmpty {
+                // Continue Watching / Up Next shelf (Infuse-style wide 16:9 cards with cached backdrop)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 18) {
+                        ForEach(upNextEntries) { entry in
+                            EntryBannerCardView(
+                                entry: entry,
+                                statesByPath: statesByPath,
+                                cardWidth: 320
+                            )
                         }
                     }
                 }
@@ -85,20 +92,48 @@ struct HomeView: View {
                 }
             }
 
-            // Recently Added shelf
-            if !filteredRecentMedia.isEmpty {
+            // Infuse-style Picks / Posters shelf (2:3 vertical posters, grouped series)
+            if !posterEntries.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("Picks of the Day")
+                            .font(.system(size: 19, weight: .bold))
+                            .foregroundStyle(.white)
+                        Spacer()
+                        Button("See All") {
+                            appState.selectedDestination = .library(.all)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(VyroTheme.accent)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 16) {
+                            ForEach(posterEntries) { entry in
+                                EntryPosterCardView(
+                                    entry: entry,
+                                    statesByPath: statesByPath,
+                                    cardWidth: 152
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Recently Added shelf (grouped movies & series — never duplicates episodes!)
+            if !recentlyAddedEntries.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Recently Added")
                         .font(.system(size: 19, weight: .bold))
                         .foregroundStyle(.white)
 
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220, maximum: 280), spacing: 18)], spacing: 20) {
-                        ForEach(filteredRecentMedia) { item in
-                            let state = appState.recentStates.first { $0.mediaPath == item.path }
-                            MediaCardView(
-                                item: item,
-                                progress: state?.progress ?? 0,
-                                isWatched: state?.hasBeenWatched ?? false,
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 152, maximum: 190), spacing: 18)], spacing: 20) {
+                        ForEach(recentlyAddedEntries) { entry in
+                            EntryPosterCardView(
+                                entry: entry,
+                                statesByPath: statesByPath,
                                 cardWidth: nil
                             )
                         }

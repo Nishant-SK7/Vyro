@@ -33,7 +33,6 @@ struct PlayerInspectorPopover: View {
     @EnvironmentObject private var ambientSettings: AmbientSettings
 
     @State private var selectedTab: InspectorTab = .ambient
-    @State private var eqPreset: AudioEQPreset = .flat
 
     var maxScrollHeight: CGFloat = 330
     var onResetPosition: (() -> Void)? = nil
@@ -265,17 +264,20 @@ struct PlayerInspectorPopover: View {
                 ))
                 .font(.system(size: 13, weight: .semibold))
                 Spacer()
-                Picker("", selection: $eqPreset) {
+                Picker("", selection: Binding(
+                    get: { mpv.audioEQ.activePreset },
+                    set: { newValue in
+                        mpv.audioEQ.applyPreset(newValue)
+                        mpv.applyAudioEQ()
+                        mpv.showOSD("EQ: \(newValue.rawValue)")
+                    }
+                )) {
                     ForEach(AudioEQPreset.allCases) { p in
                         Text(p.rawValue).tag(p)
                     }
                 }
                 .labelsHidden()
                 .frame(width: 130)
-                .onChange(of: eqPreset) { _, newValue in
-                    mpv.audioEQ.applyPreset(newValue)
-                    mpv.applyAudioEQ()
-                }
             }
 
             if mpv.audioEQ.enabled {
@@ -321,6 +323,12 @@ struct PlayerInspectorPopover: View {
             Toggle("Stereo Widener / Spatializer", isOn: Binding(
                 get: { mpv.audioEQ.stereoWidenerEnabled },
                 set: { mpv.audioEQ.stereoWidenerEnabled = $0; mpv.applyAudioEQ() }
+            ))
+            .font(.system(size: 12))
+
+            Toggle("Live Room Presence (Hall Ambience)", isOn: Binding(
+                get: { mpv.audioEQ.livePresenceEnabled },
+                set: { mpv.audioEQ.livePresenceEnabled = $0; mpv.applyAudioEQ() }
             ))
             .font(.system(size: 12))
 

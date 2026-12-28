@@ -895,6 +895,7 @@ private struct DraggableOSCHost: View {
     let onToggleMiniPlayer: () -> Void
 
     @State private var offset: CGSize = .zero
+    @State private var dragLock = OSCDragLock()
     @GestureState private var dragDelta: CGSize = .zero
 
     var body: some View {
@@ -903,17 +904,31 @@ private struct DraggableOSCHost: View {
             showInspector: $showInspector,
             isFullscreen: isFullscreen,
             availableWidth: availableWidth,
+            dragLock: dragLock,
             onToggleFullscreen: onToggleFullscreen,
             onToggleMiniPlayer: onToggleMiniPlayer
         )
         .simultaneousGesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .global)
                 .updating($dragDelta) { value, state, _ in
+                    // If this drag began on the timeline or volume slider, keep the pill locked in place.
+                    if dragLock.blockedCurrentDrag {
+                        return
+                    }
+                    if dragLock.isSliderActive && !dragLock.didBeginOSCDrag {
+                        dragLock.blockedCurrentDrag = true
+                        return
+                    }
+                    dragLock.didBeginOSCDrag = true
                     state = value.translation
                 }
                 .onEnded { value in
-                    offset.width += value.translation.width
-                    offset.height += value.translation.height
+                    if dragLock.didBeginOSCDrag && !dragLock.blockedCurrentDrag {
+                        offset.width += value.translation.width
+                        offset.height += value.translation.height
+                    }
+                    dragLock.didBeginOSCDrag = false
+                    dragLock.blockedCurrentDrag = false
                 }
         )
         .offset(

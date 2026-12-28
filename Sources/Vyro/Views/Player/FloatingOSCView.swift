@@ -3,6 +3,14 @@ import VyroMediaLibrary
 import VyroMPVCore
 import SwiftUI
 
+/// Shared synchronous flag preventing `DraggableOSCHost` from moving the floating pill
+/// while the user is dragging the timeline seekbar or volume slider.
+final class OSCDragLock {
+    var isSliderActive = false
+    var didBeginOSCDrag = false
+    var blockedCurrentDrag = false
+}
+
 /// Liquid Glass floating pill On-Screen Controller matching the user's reference screenshot:
 /// Top row: Volume icon + capsule slider | Prev, Rewind, Play/Pause, Forward, Next | Gear, PiP, Fullscreen
 /// Bottom row: Elapsed timestamp | Full-width seekbar with chapter ticks | Remaining/Total timestamp
@@ -14,6 +22,7 @@ struct FloatingOSCView: View {
     @Binding var showInspector: Bool
     let isFullscreen: Bool
     var availableWidth: CGFloat = 900
+    var dragLock: OSCDragLock? = nil
     let onToggleFullscreen: () -> Void
     let onToggleMiniPlayer: () -> Void
 
@@ -67,7 +76,8 @@ struct FloatingOSCView: View {
                                 get: { mpv.isMuted ? 0 : mpv.volume },
                                 set: { mpv.setVolume($0) }
                             ),
-                            range: 0...150
+                            range: 0...150,
+                            dragLock: dragLock
                         )
                         .frame(minWidth: 64, maxWidth: 120)
 
@@ -135,7 +145,8 @@ struct FloatingOSCView: View {
                                 get: { mpv.isMuted ? 0 : mpv.volume },
                                 set: { mpv.setVolume($0) }
                             ),
-                            range: 0...150
+                            range: 0...150,
+                            dragLock: dragLock
                         )
                         .frame(width: 144)
                     }
@@ -222,6 +233,7 @@ struct FloatingOSCView: View {
                 mpv: mpv,
                 appState: appState,
                 isCompact: isCompact,
+                dragLock: dragLock,
                 isScrubbing: $isScrubbing,
                 scrubPosition: $scrubPosition,
                 lastDragSeekTime: $lastDragSeekTime
@@ -285,6 +297,7 @@ struct VyroPillSlider: View {
     var chapterPositions: [Double] = []
     var previewMediaPath: String? = nil
     var duration: Double = 0
+    var dragLock: OSCDragLock? = nil
     var onEditingChanged: ((Bool) -> Void)?
 
     @State private var isDragging = false
@@ -385,6 +398,7 @@ struct VyroPillSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
+                        dragLock?.isSliderActive = true
                         if !isDragging {
                             isDragging = true
                             onEditingChanged?(true)
@@ -399,6 +413,7 @@ struct VyroPillSlider: View {
                         let pct = min(max(drag.location.x / trackWidth, 0), 1)
                         value = range.lowerBound + pct * span
                         isDragging = false
+                        dragLock?.isSliderActive = false
                         onEditingChanged?(false)
                     }
             )
@@ -408,6 +423,9 @@ struct VyroPillSlider: View {
         .frame(height: 28)
         .onDisappear {
             previewTask?.cancel()
+            if isDragging {
+                dragLock?.isSliderActive = false
+            }
         }
     }
 
@@ -433,6 +451,7 @@ private struct TimelineBarView: View {
     let mpv: MPVEngine
     @ObservedObject var appState: AppState
     let isCompact: Bool
+    var dragLock: OSCDragLock? = nil
     @Binding var isScrubbing: Bool
     @Binding var scrubPosition: Double
     @Binding var lastDragSeekTime: TimeInterval
@@ -462,6 +481,7 @@ private struct TimelineBarView: View {
                 chapterPositions: mpv.chapters.map { $0.time },
                 previewMediaPath: mpv.currentPath,
                 duration: mpv.duration,
+                dragLock: dragLock,
                 onEditingChanged: { editing in
                     if editing {
                         scrubPosition = clock.position

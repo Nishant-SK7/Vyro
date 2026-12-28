@@ -750,6 +750,13 @@ public final class MPVEngine: ObservableObject {
         }
         if audioEQ.stereoWidenerEnabled {
             lavfiChain.append("extrastereo=m=2.2")
+        } else if audioEQ.livePresenceEnabled {
+            // Subtle soundstage expansion so instruments and crowd wrap around you.
+            lavfiChain.append("extrastereo=m=1.45")
+        }
+        if audioEQ.livePresenceEnabled {
+            // Early room reflections (28ms / 52ms) create a realistic live-hall feel without muddy echo.
+            lavfiChain.append("aecho=0.88:0.78:28|52:0.16|0.09")
         }
 
         switch audioEQ.stereoMode {

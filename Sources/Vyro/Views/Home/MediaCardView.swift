@@ -177,6 +177,8 @@ struct EntryBannerCardView: View {
                         if let artwork {
                             Image(nsImage: artwork)
                                 .resizable()
+                                .interpolation(.high)
+                                .antialiased(true)
                                 .aspectRatio(contentMode: .fill)
                         } else {
                             Rectangle()
@@ -308,6 +310,8 @@ struct EntryPosterCardView: View {
                         if let posterImage {
                             Image(nsImage: posterImage)
                                 .resizable()
+                                .interpolation(.high)
+                                .antialiased(true)
                                 .aspectRatio(contentMode: .fill)
                         } else {
                             Rectangle()

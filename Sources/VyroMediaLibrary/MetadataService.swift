@@ -156,12 +156,21 @@ public final class MetadataService: ObservableObject {
             if inFlightPaths.contains(item.path) { continue }
             if !force, let link = links[item.path], let existing = metadataByID[link.metadataID] {
                 if existing.status == .matched {
-                    // Auto-upgrade legacy Cinemeta movie entries whose cast has no portraits yet.
+                    // Auto-upgrade legacy Cinemeta movie entries with missing cast portraits or low-res posters.
                     if existing.provider == .cinemeta,
                        existing.kind == .movie,
                        !castUpgradeAttemptedIDs.contains(existing.id) {
                         let cachedCast = castByMetadataID[existing.id] ?? []
-                        if cachedCast.isEmpty || cachedCast.allSatisfy({ $0.profileLocalPath == nil }) {
+                        let missingPortraits = cachedCast.isEmpty || cachedCast.allSatisfy({ $0.profileLocalPath == nil })
+                        let posterIsLowRes: Bool = {
+                            guard let p = existing.posterLocalPath,
+                                  let attrs = try? FileManager.default.attributesOfItem(atPath: p),
+                                  let size = attrs[.size] as? Int else {
+                                return true
+                            }
+                            return size < 100_000
+                        }()
+                        if missingPortraits || posterIsLowRes {
                             castUpgradeAttemptedIDs.insert(existing.id)
                             toQueue.append(item)
                         }
@@ -431,14 +440,17 @@ public final class MetadataService: ObservableObject {
         }
 
         var matchedIMDbID: String?
+        var imdbPosterURL: String?
         for q in queries {
             if let year = parsed.year,
-               let id = try await searchIMDbSuggestion(query: "\(q) \(year)", expectedYear: year, isMovie: true) {
-                matchedIMDbID = id
+               let hit = try await searchIMDbSuggestion(query: "\(q) \(year)", expectedYear: year, isMovie: true) {
+                matchedIMDbID = hit.id
+                imdbPosterURL = hit.posterURL
                 break
             }
-            if let id = try await searchIMDbSuggestion(query: q, expectedYear: parsed.year, isMovie: true) {
-                matchedIMDbID = id
+            if let hit = try await searchIMDbSuggestion(query: q, expectedYear: parsed.year, isMovie: true) {
+                matchedIMDbID = hit.id
+                imdbPosterURL = hit.posterURL
                 break
             }
         }
@@ -458,18 +470,26 @@ public final class MetadataService: ObservableObject {
         let meta = envelope.meta
         let metaID = "cinemeta:movie:\(imdbID)"
 
-        let posterURL = meta.poster?.replacingOccurrences(of: "/small/", with: "/medium/")
-            ?? "https://images.metahub.space/poster/medium/\(imdbID)/img"
+        // Prefer IMDb's crisp 1000px JPEG poster (vs Cinemeta's heavily compressed 500px WebP),
+        // then Metahub /large/ as fallback.
+        let metahubLargePoster = meta.poster?
+            .replacingOccurrences(of: "/small/", with: "/large/")
+            .replacingOccurrences(of: "/medium/", with: "/large/")
+            ?? "https://images.metahub.space/poster/large/\(imdbID)/img"
+        let posterURL = imdbPosterURL ?? metahubLargePoster
         let backdropURL = meta.background?.replacingOccurrences(of: "/medium/", with: "/large/")
             ?? "https://images.metahub.space/background/large/\(imdbID)/img"
         let logoURL = meta.logo ?? "https://images.metahub.space/logo/medium/\(imdbID)/img"
 
-        async let posterFetch = downloadImage(urlString: posterURL, bucket: "posters", key: "\(metaID)_poster")
+        async let posterFetch = downloadImage(urlString: posterURL, bucket: "posters", key: "\(metaID)_poster_hd")
         async let backdropFetch = downloadImage(urlString: backdropURL, bucket: "backdrops", key: "\(metaID)_backdrop")
         async let logoFetch = downloadImage(urlString: logoURL, bucket: "logos", key: "\(metaID)_logo")
         async let wikidataCastFetch = fetchWikidataMovieCast(imdbID: imdbID, metaID: metaID)
 
-        let posterLocal = await posterFetch
+        var posterLocal = await posterFetch
+        if posterLocal == nil && posterURL != metahubLargePoster {
+            posterLocal = await downloadImage(urlString: metahubLargePoster, bucket: "posters", key: "\(metaID)_poster_hd")
+        }
         let backdropLocal = await backdropFetch
         let logoLocal = await logoFetch
         let wikidataCast = await wikidataCastFetch
@@ -668,7 +688,7 @@ public final class MetadataService: ObservableObject {
         return updated
     }
 
-    private func searchIMDbSuggestion(query: String, expectedYear: Int?, isMovie: Bool) async throws -> String? {
+    private func searchIMDbSuggestion(query: String, expectedYear: Int?, isMovie: Bool) async throws -> (id: String, posterURL: String?)? {
         let cleaned = query.lowercased()
             .replacingOccurrences(of: "/", with: " ")
             .replacingOccurrences(of: ":", with: " ")
@@ -695,11 +715,18 @@ public final class MetadataService: ObservableObject {
                 return qid == "tvseries" || qid == "tvminiseries"
             }
         }
+        let chosen: IMDbSuggestionItem?
         if let expectedYear,
            let exact = candidates.first(where: { $0.y == expectedYear }) {
-            return exact.id
+            chosen = exact
+        } else {
+            chosen = candidates.first
         }
-        return candidates.first?.id
+        guard let chosen else { return nil }
+        let hdPoster: String? = chosen.i?.imageUrl.map { raw in
+            raw.replacingOccurrences(of: "._V1_.jpg", with: "._V1_FMjpg_UX1000_.jpg")
+        }
+        return (chosen.id, hdPoster)
     }
 
     // MARK: - TMDB (Full Infuse Quality: Backdrops, Transparent Logos, Cast, Ratings, Seasons)
@@ -1507,6 +1534,11 @@ private struct IMDbSuggestionItem: Decodable {
     let l: String?
     let qid: String?
     let y: Int?
+    let i: IMDbSuggestionImage?
+}
+
+private struct IMDbSuggestionImage: Decodable {
+    let imageUrl: String?
 }
 
 private struct CinemetaEnvelope: Decodable {

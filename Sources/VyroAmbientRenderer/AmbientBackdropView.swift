@@ -15,6 +15,7 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
     private let device: MTLDevice?
     private let commandQueue: MTLCommandQueue?
     private let ciContext: CIContext?
+    private let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     private var smoothedBuffer: [Float]
     private var incomingTexture: MTLTexture?
@@ -38,7 +39,12 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
         self.device = dev
         self.commandQueue = dev?.makeCommandQueue()
         if let dev {
-            self.ciContext = CIContext(mtlDevice: dev, options: [.cacheIntermediates: false])
+            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            self.ciContext = CIContext(mtlDevice: dev, options: [
+                .cacheIntermediates: false,
+                .workingColorSpace: cs,
+                .outputColorSpace: cs
+            ])
         } else {
             self.ciContext = nil
         }
@@ -81,8 +87,11 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
         let baseAlpha = Float(min(max(parameters.smoothing, 0.62), 1.0))
         let pixelCount = width * height
 
-        // Pass 1: Detect active movie rect & average luma to spot instant scene cuts / seeks.
-        var minY = height, maxY = -1, minX = width, maxX = -1
+        // Pass 1: Track BOTH the true alpha video frame (a > 32) AND lit pixels (luma > 6).
+        // Using luma alone collapses the crop box onto bright center logos (e.g. SONY on black),
+        // pulling center colors into the ambient bars instead of true edge colors!
+        var alphaMinY = height, alphaMaxY = -1, alphaMinX = width, alphaMaxX = -1
+        var litMinY = height, litMaxY = -1, litMinX = width, litMaxX = -1
         var sumR: Int = 0, sumG: Int = 0, sumB: Int = 0, visibleCount: Int = 0
 
         for y in 0..<height {
@@ -95,14 +104,21 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
                 let b = bytes[srcRow + p + 2]
                 let a = bytes[srcRow + p + 3]
 
-                let luma = (Int(r) * 3 + Int(g) * 6 + Int(b)) / 10
-                if a > 32 && luma > 6 {
-                    if y < minY { minY = y }
-                    if y > maxY { maxY = y }
-                    if x < minX { minX = x }
-                    if x > maxX { maxX = x }
-                    sumR += Int(r); sumG += Int(g); sumB += Int(b)
-                    visibleCount += 1
+                if a > 32 {
+                    if y < alphaMinY { alphaMinY = y }
+                    if y > alphaMaxY { alphaMaxY = y }
+                    if x < alphaMinX { alphaMinX = x }
+                    if x > alphaMaxX { alphaMaxX = x }
+
+                    let luma = (Int(r) * 3 + Int(g) * 6 + Int(b)) / 10
+                    if luma > 6 {
+                        if y < litMinY { litMinY = y }
+                        if y > litMaxY { litMaxY = y }
+                        if x < litMinX { litMinX = x }
+                        if x > litMaxX { litMaxX = x }
+                        sumR += Int(r); sumG += Int(g); sumB += Int(b)
+                        visibleCount += 1
+                    }
                 }
             }
         }
@@ -153,10 +169,42 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
             }
         }
 
-        if visibleCount > 24 && maxX > minX + 8 && maxY > minY + 6 {
-            let ciBottom = height - 1 - maxY
-            let ciHeight = (maxY - minY + 1)
-            activeCropRect = CGRect(x: minX, y: ciBottom, width: maxX - minX + 1, height: ciHeight)
+        // Start from the exact libmpv video frame (removes transparent viewport bars accurately).
+        if alphaMaxX > alphaMinX + 8 && alphaMaxY > alphaMinY + 6 {
+            var cropMinX = alphaMinX
+            var cropMaxX = alphaMaxX
+            var cropMinY = alphaMinY
+            var cropMaxY = alphaMaxY
+
+            // Only trim baked-in black bars when they are thin & symmetrical (like 2.39:1 inside 16:9).
+            // Never shrink around an isolated center logo/title on a black movie frame!
+            if visibleCount > 24 && litMaxX > litMinX + 8 && litMaxY > litMinY + 6 {
+                let videoH = alphaMaxY - alphaMinY + 1
+                let topBar = litMinY - alphaMinY
+                let bottomBar = alphaMaxY - litMaxY
+                let maxVertBar = max(2, Int(Double(videoH) * 0.22))
+                if topBar > 0 && bottomBar > 0 &&
+                    abs(topBar - bottomBar) <= 3 &&
+                    topBar <= maxVertBar && bottomBar <= maxVertBar {
+                    cropMinY = litMinY
+                    cropMaxY = litMaxY
+                }
+
+                let videoW = alphaMaxX - alphaMinX + 1
+                let leftBar = litMinX - alphaMinX
+                let rightBar = alphaMaxX - litMaxX
+                let maxHorizBar = max(2, Int(Double(videoW) * 0.22))
+                if leftBar > 0 && rightBar > 0 &&
+                    abs(leftBar - rightBar) <= 4 &&
+                    leftBar <= maxHorizBar && rightBar <= maxHorizBar {
+                    cropMinX = litMinX
+                    cropMaxX = litMaxX
+                }
+            }
+
+            let ciBottom = height - 1 - cropMaxY
+            let ciHeight = (cropMaxY - cropMinY + 1)
+            activeCropRect = CGRect(x: cropMinX, y: ciBottom, width: cropMaxX - cropMinX + 1, height: ciHeight)
         } else {
             activeCropRect = CGRect(x: 0, y: 0, width: width, height: height)
         }
@@ -222,9 +270,10 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
         lock.unlock()
 
         let outputImage: CIImage
-        if active, let texture, let raw = CIImage(mtlTexture: texture, options: [.colorSpace: NSNull()]) {
-            // Crop tightly to the actual colored movie frame (removes transparent & black letterbox bars),
-            // then blur softly with NO artificial grey brightness lift, preserving true edge colors!
+        if active, let texture, let raw = CIImage(mtlTexture: texture, options: [.colorSpace: srgbColorSpace]) {
+            // Crop tightly to the actual video frame (preserving dark backgrounds, trimming only
+            // transparent viewport bars & thin symmetrical cinema bars), then blur edge-clamped in
+            // matched sRGB space with a subtle shadow gamma anchor so dark scenes stay deep & rich.
             let cropped = raw
                 .cropped(to: crop)
                 .transformed(by: CGAffineTransform(translationX: -crop.origin.x, y: -crop.origin.y))
@@ -234,10 +283,13 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
             let blurred = cropped
                 .clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurRadius])
+                .applyingFilter("CIGammaAdjust", parameters: [
+                    "inputPower": 1.28
+                ])
                 .applyingFilter("CIColorControls", parameters: [
                     kCIInputSaturationKey: params.saturation,
                     kCIInputBrightnessKey: 0.0,
-                    kCIInputContrastKey: 1.08
+                    kCIInputContrastKey: 1.0
                 ])
                 .cropped(to: cropExtent)
 
@@ -261,7 +313,7 @@ public final class AmbientMetalRenderer: NSObject, MTKViewDelegate {
             to: drawable.texture,
             commandBuffer: commandBuffer,
             bounds: bounds,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
+            colorSpace: srgbColorSpace
         )
         commandBuffer.present(drawable)
         commandBuffer.commit()
@@ -291,6 +343,7 @@ public struct AmbientBackdropView: NSViewRepresentable {
         view.device = MTLCreateSystemDefaultDevice()
         view.framebufferOnly = false
         view.colorPixelFormat = .bgra8Unorm
+        view.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         // Blurred backdrop originates from a 128x72 sample; fixing the drawable eliminates
         // expensive full-resolution Metal reallocations on every frame of resize/fullscreen animations.

@@ -1,6 +1,7 @@
 import AppKit
 import VyroAmbientRenderer
 import VyroDesignSystem
+import VyroMediaLibrary
 import VyroMPVCore
 import SwiftUI
 
@@ -96,6 +97,9 @@ struct PlayerWindowView: View {
             revealControls()
             installKeyboardMonitor()
             installMouseMonitor()
+            if !mpv.currentPath.isEmpty && !mpv.currentPath.contains("://") {
+                TimelinePreviewService.shared.prepareStoryboard(for: mpv.currentPath)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { note in
             if let w = note.object as? NSWindow {
@@ -112,16 +116,9 @@ struct PlayerWindowView: View {
             appState.isPlayerFullscreen = false
             revealControls()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            if isFullscreen {
-                NSApp.presentationOptions = []
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if isFullscreen {
-                NSApp.presentationOptions = [.autoHideMenuBar, .autoHideDock]
-            }
-        }
+        // NOTE: Do NOT mutate NSApp.presentationOptions inside didResignActive/didBecomeActive.
+        // macOS automatically switches presentation options per active app; changing it during
+        // deactivation fights focus transfer on multi-display setups and bounces focus back to Vyro.
         .onChange(of: mpv.videoHeight) { _, newHeight in
             if newHeight > 0 && mpv.videoWidth > 0 && !isFullscreen && !didFitCurrentVideo {
                 didFitCurrentVideo = true
@@ -138,10 +135,13 @@ struct PlayerWindowView: View {
                 }
             }
         }
-        .onChange(of: mpv.currentPath) { _, _ in
+        .onChange(of: mpv.currentPath) { _, newPath in
             didFitCurrentVideo = false
             savedWindowedFrame = nil
             showInspector = false
+            if !newPath.isEmpty && !newPath.contains("://") {
+                TimelinePreviewService.shared.prepareStoryboard(for: newPath)
+            }
         }
         .onDisappear {
             frameAnimator.cancel()
@@ -547,7 +547,9 @@ struct PlayerWindowView: View {
         let work = DispatchWorkItem {
             if !mpv.isPaused && !showInspector {
                 showControls = false
-                NSCursor.setHiddenUntilMouseMoves(true)
+                if NSApp.isActive {
+                    NSCursor.setHiddenUntilMouseMoves(true)
+                }
             }
         }
         revealController.hideWorkItem = work
@@ -651,7 +653,7 @@ struct PlayerWindowView: View {
         frameAnimator.animate(window: window, to: targetFrame, duration: 0.30) {
             self.isAnimatingFullscreen = false
             self.appState.ambientRenderer.isAnimatingResize = false
-            if !window.isVisible || !window.isKeyWindow {
+            if NSApp.isActive && (!window.isVisible || !window.isKeyWindow) {
                 window.makeKeyAndOrderFront(nil)
             }
             self.ambientRefreshToken &+= 1
@@ -683,7 +685,7 @@ struct PlayerWindowView: View {
             self.appState.ambientRenderer.isAnimatingResize = false
             NSApp.presentationOptions = []
             self.setTrafficLights(hidden: false, on: window)
-            if !window.isVisible || !window.isKeyWindow {
+            if NSApp.isActive && (!window.isVisible || !window.isKeyWindow) {
                 window.makeKeyAndOrderFront(nil)
             }
             self.ambientRefreshToken &+= 1

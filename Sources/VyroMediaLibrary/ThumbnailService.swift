@@ -96,6 +96,7 @@ public final class ThumbnailService: @unchecked Sendable {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: ffmpeg)
         process.arguments = [
+            "-nostdin",
             "-y",
             "-ss", "45",
             "-i", url.path,
@@ -104,8 +105,9 @@ public final class ThumbnailService: @unchecked Sendable {
             "-q:v", "4",
             outputURL.path
         ]
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         do {
             try process.run()
             process.waitUntilExit()

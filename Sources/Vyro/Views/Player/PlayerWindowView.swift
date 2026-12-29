@@ -1047,6 +1047,9 @@ struct PlayerWindowView: View {
         window.collectionBehavior.remove(.fullScreenPrimary)
         window.collectionBehavior.insert(.fullScreenNone)
         setTrafficLights(hidden: true, on: window)
+        // Allow fullscreen frame to extend over the menu bar / notch strip without
+        // mutating styleMask (removing .titled breaks key/OSC state on macOS 27).
+        (window as? VyroWindow)?.allowUnconstrainedFrame = true
         VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: true)
         DispatchQueue.main.async {
             if self.isFullscreen {
@@ -1066,6 +1069,7 @@ struct PlayerWindowView: View {
         frameAnimator.animate(window: window, to: targetFrame, duration: 0.30) {
             self.isAnimatingFullscreen = false
             self.appState.ambientRenderer.isAnimatingResize = false
+            window.setFrame(targetFrame, display: true, animate: false)
             if NSApp.isActive && (!window.isVisible || !window.isKeyWindow) {
                 window.makeKeyAndOrderFront(nil)
             }
@@ -1098,6 +1102,7 @@ struct PlayerWindowView: View {
             self.isAnimatingFullscreen = false
             self.appState.ambientRenderer.isAnimatingResize = false
             NSApp.presentationOptions = []
+            (window as? VyroWindow)?.allowUnconstrainedFrame = false
             self.setTrafficLights(hidden: false, on: window)
             VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: false)
             if NSApp.isActive && (!window.isVisible || !window.isKeyWindow) {

@@ -13,6 +13,7 @@ import SwiftUI
 enum VyroWindowChrome {
     static func applyTransparentTitlebar(to window: NSWindow, isFullscreen: Bool = false) {
         window.styleMask.insert([.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+        window.hasShadow = !isFullscreen
         window.title = ""
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = false
@@ -43,6 +44,17 @@ enum VyroWindowChrome {
                 subview.alphaValue = 0
             }
         }
+    }
+}
+
+final class VyroWindow: NSWindow {
+    var allowUnconstrainedFrame = false
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        if allowUnconstrainedFrame {
+            return frameRect
+        }
+        return super.constrainFrameRect(frameRect, to: screen)
     }
 }
 
@@ -85,7 +97,7 @@ final class VyroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             height: h
         )
 
-        let window = NSWindow(
+        let window = VyroWindow(
             contentRect: initialRect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,

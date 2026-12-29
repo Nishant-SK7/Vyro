@@ -150,7 +150,8 @@ struct FloatingOSCView: View {
                             size: 14,
                             width: 32,
                             height: 32,
-                            helpText: "Toggle Fullscreen"
+                            helpText: "Toggle Fullscreen",
+                            animateSymbolChange: false
                         ) {
                             onToggleFullscreen()
                         }
@@ -273,7 +274,8 @@ struct FloatingOSCView: View {
                             size: 15,
                             width: 36,
                             height: 36,
-                            helpText: "Toggle Fullscreen"
+                            helpText: "Toggle Fullscreen",
+                            animateSymbolChange: false
                         ) {
                             onToggleFullscreen()
                         }
@@ -339,22 +341,35 @@ private struct OSCIconButton: View {
     var height: CGFloat = 38
     var tint: Color = .white.opacity(0.92)
     var helpText: String? = nil
+    var animateSymbolChange: Bool = true
     let action: () -> Void
 
     @State private var isHovered = false
 
     var body: some View {
         let btn = Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: size, weight: .semibold))
-                .foregroundStyle(tint)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: width, height: height)
-                .background(
-                    Circle()
-                        .fill(Color.white.opacity(isHovered ? 0.14 : 0.0))
-                )
-                .contentShape(Rectangle())
+            Group {
+                if animateSymbolChange {
+                    Image(systemName: symbol)
+                        .font(.system(size: size, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .contentTransition(.symbolEffect(.replace))
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: size, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .contentTransition(.identity)
+                        .transaction { txn in
+                            txn.animation = nil
+                        }
+                }
+            }
+            .frame(width: width, height: height)
+            .background(
+                Circle()
+                    .fill(Color.white.opacity(isHovered ? 0.14 : 0.0))
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }

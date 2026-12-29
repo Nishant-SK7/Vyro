@@ -105,14 +105,6 @@ struct MainShellView: View {
                    !window.styleMask.contains(.fullScreen),
                    !appState.isPlayerPresented {
                     VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: false)
-                    let tbH = window.standardWindowButton(.closeButton)?.superview?.superview?.frame.height ?? 0
-                    let topHit = window.contentView?.superview?.hitTest(NSPoint(x: window.frame.width * 0.5, y: window.frame.height - 14))
-                    NSLog("Vyro/Win: home frame=%@ layout=%@ tbTransparent=%d tbH=%.0f topHit=%@",
-                          NSStringFromRect(window.frame),
-                          NSStringFromRect(window.contentLayoutRect),
-                          window.titlebarAppearsTransparent ? 1 : 0,
-                          tbH,
-                          topHit.map { String(describing: type(of: $0)) } ?? "nil")
                 }
             }
             installTitleBarDoubleClickMonitor()

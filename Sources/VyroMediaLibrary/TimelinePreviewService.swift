@@ -32,7 +32,8 @@ public final class TimelinePreviewService: @unchecked Sendable {
 
     private init() {
         memoryCache.countLimit = 400
-        let candidates = ["/opt/homebrew/opt/ffmpeg/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ffmpeg").path
+        let candidates = [bundled, "/opt/homebrew/opt/ffmpeg/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
         self.ffmpegPath = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
 
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!

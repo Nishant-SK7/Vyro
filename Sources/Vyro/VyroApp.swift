@@ -164,16 +164,6 @@ final class VyroAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     func windowDidChangeScreen(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === mainWindow else { return }
         VyroWindowChrome.refreshTitlebarAlpha(on: window)
-        NSLog("Vyro/Win: didChangeScreen frame=%@ screen=%@",
-              NSStringFromRect(window.frame),
-              NSStringFromRect(window.screen?.frame ?? .zero))
-    }
-
-    func windowWillMove(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow, window === mainWindow else { return }
-        NSLog("Vyro/Win: willMove frame=%@ mouse=%@",
-              NSStringFromRect(window.frame),
-              NSStringFromPoint(NSEvent.mouseLocation))
     }
 
     // MARK: - Native Menu Bar

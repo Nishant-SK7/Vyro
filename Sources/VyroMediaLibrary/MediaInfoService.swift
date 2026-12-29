@@ -4,7 +4,8 @@ import Foundation
 public enum MediaInfoService {
     public static func inspect(url: URL) async -> MediaInfoReport {
         await Task.detached(priority: .userInitiated) {
-            let candidates = ["/opt/homebrew/opt/ffmpeg/bin/ffprobe", "/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"]
+            let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ffprobe").path
+            let candidates = [bundled, "/opt/homebrew/opt/ffmpeg/bin/ffprobe", "/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"]
             guard let ffprobe = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
                 return MediaInfoReport(summary: "ffprobe not found on system.")
             }

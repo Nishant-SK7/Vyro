@@ -165,10 +165,13 @@ struct MediaDetailView: View {
             .help("Back")
 
             Text(liveEntry.displayTitle)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 14.5, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
-                .shadow(color: .black.opacity(0.75), radius: 6)
+                .truncationMode(.tail)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .vyroGlass(glassSettings, cornerRadius: 17, tintOpacity: 0.45)
 
             Spacer()
 

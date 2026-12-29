@@ -45,12 +45,12 @@ struct MainShellView: View {
                             }
                         }
                         .padding(.horizontal, 28)
-                        .padding(.top, 82)
+                        .padding(.top, 56)
                         .padding(.bottom, 32)
-                        .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 12, left: 0, bottom: 14, right: 3)))
+                        .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 48, left: 0, bottom: 14, right: 3)))
                     }
 
-                    // Top header bar with title + glass Sort/Refresh pill
+                    // Fixed edge-to-edge Liquid Glass top bar so banners blur cleanly underneath on scroll.
                     topToolbar
                 }
                 .offset(x: showingDetail ? -56 : 0)
@@ -406,15 +406,35 @@ struct MainShellView: View {
                 .buttonStyle(.plain)
                 .help("Rescan allowed folders")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .vyroGlass(glassSettings, cornerRadius: 18, tintOpacity: 0.35)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .vyroGlass(glassSettings, cornerRadius: 15, tintOpacity: 0.35)
         }
         .padding(.horizontal, 28)
-        .padding(.top, 40)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
         .background {
-            HomeTitleBarDragArea()
-                .padding(.top, -2)
+            ZStack {
+                if glassSettings.isEnabled {
+                    if #available(macOS 26.0, *) {
+                        Rectangle()
+                            .fill(VyroTheme.canvas.opacity(0.42))
+                            .glassEffect(.regular.tint(VyroTheme.canvas.opacity(0.32)), in: Rectangle())
+                    } else {
+                        VisualEffectBackdrop(material: .headerView, blendingMode: .withinWindow)
+                            .overlay(VyroTheme.canvas.opacity(0.42))
+                    }
+                } else {
+                    VyroTheme.canvas.opacity(0.96)
+                }
+                HomeTitleBarDragArea()
+                    .padding(.top, -2)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 1)
         }
     }
 

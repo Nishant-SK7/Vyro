@@ -1,9 +1,9 @@
 import SwiftUI
 
 public enum VyroTheme {
-    /// Warm cinema orange inspired by the reference home screen sidebar & progress bars.
-    public static let accent = Color(red: 1.0, green: 0.54, blue: 0.12)
-    public static let accentSoft = Color(red: 1.0, green: 0.62, blue: 0.25)
+    /// Vibrant macOS blue used across sidebar icons, active states, buttons, and progress bars.
+    public static let accent = Color(red: 0.10, green: 0.52, blue: 1.0)
+    public static let accentSoft = Color(red: 0.28, green: 0.64, blue: 1.0)
 
     /// Deep dark canvas matching modern macOS media hubs.
     public static let canvas = Color(red: 0.08, green: 0.08, blue: 0.09)

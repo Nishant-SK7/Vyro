@@ -104,6 +104,7 @@ struct PlayerWindowView: View {
         .animation(glassSettings.animation(VyroTheme.snappySpring), value: showInspector)
         .animation(glassSettings.animation(VyroTheme.snappySpring), value: showQueue)
         .animation(glassSettings.animation(VyroTheme.gentleFade), value: mpv.osdMessage)
+        .animation(glassSettings.animation(VyroTheme.snappySpring), value: appState.pendingResumePrompt?.id)
         .onAppear {
             configureWindowForInstantFullscreen()
             syncFullscreenState()
@@ -300,7 +301,7 @@ struct PlayerWindowView: View {
             // 4. Center OSD toast (Speed, Delay, Snapshot, Bookmark, Loop)
             if let message = mpv.osdMessage {
                 VStack {
-                    Spacer().frame(height: 82)
+                    Spacer().frame(height: appState.pendingResumePrompt != nil ? 128 : 82)
                     Text(message)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.white)
@@ -311,6 +312,68 @@ struct PlayerWindowView: View {
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 .allowsHitTesting(false)
+            }
+
+            // 4b. Compact Restart / Continue prompt (video plays from start in background; auto-restarts at 0 after 5s)
+            if let prompt = appState.pendingResumePrompt, prompt.mediaPath == mpv.currentPath {
+                VStack {
+                    Spacer().frame(height: isFullscreen ? max(68, notchInset + 56) : 64)
+                    HStack(spacing: isCompact ? 10 : 14) {
+                        HStack(spacing: 7) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(VyroTheme.accent)
+                            Text("Resume from \(MPVEngine.formatTime(prompt.resumePosition))?")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                appState.resolveResumePrompt(continuePlayback: false)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "arrow.counterclockwise")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("Restart (\(prompt.secondsRemaining)s)")
+                                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(Color.white.opacity(0.14)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize()
+
+                            Button {
+                                appState.resolveResumePrompt(continuePlayback: true)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                    Text("Continue")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(VyroTheme.accent))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .vyroGlass(glassSettings, cornerRadius: 20, tintOpacity: 0.62)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(30)
             }
 
             // 5. Buffering spinner or playback error banner

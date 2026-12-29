@@ -31,6 +31,14 @@ public final class AppState: ObservableObject {
     public let glassSettings: GlassSettings
     public let ambientSettings: AmbientSettings
 
+    public struct ResumePromptState: Identifiable, Equatable {
+        public let id = UUID()
+        public let mediaPath: String
+        public let resumePosition: Double
+        public let duration: Double
+        public var secondsRemaining: Int
+    }
+
     @Published public var selectedDestination: SidebarDestination = .home
     @Published public var selectedDetailEntry: LibraryEntry?
     @Published public var favouriteKeys: Set<String> = []
@@ -40,6 +48,7 @@ public final class AppState: ObservableObject {
     @Published public var isPlayerFullscreen: Bool = false
     @Published public var isFloatingMiniPlayer: Bool = false
     @Published public var showOpenURLSheet: Bool = false
+    @Published public var pendingResumePrompt: ResumePromptState?
     @Published public var recentStates: [PlaybackStateRecord] = []
     @Published public var playlists: [PlaylistRecord] = []
     @Published public var networkConnections: [NetworkConnectionRecord] = []
@@ -55,6 +64,7 @@ public final class AppState: ObservableObject {
 
     private var sleepAssertionID: IOPMAssertionID = 0
     private var hasSleepAssertion = false
+    private var resumeCountdownTask: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
 
     public init() {
@@ -143,22 +153,79 @@ public final class AppState: ObservableObject {
             if abs(saved.audioDelay) > 0.001 { mpv.setPropertyDouble("audio-delay", saved.audioDelay) }
             if abs(saved.subDelay) > 0.001 { mpv.setPropertyDouble("sub-delay", saved.subDelay) }
             mpv.setSpeed(saved.playbackSpeed)
-            if saved.lastPosition > 2.0 && !saved.hasBeenWatched {
-                mpv.seek(to: saved.lastPosition, exact: true)
-            }
         } else {
             mpv.setSpeed(defaultPlaybackSpeed)
         }
+
+        // Start the 5s Restart/Continue countdown once the video is playing from start in the background.
+        startResumeCountdownIfNeeded(for: path)
 
         currentBookmarks = database?.loadBookmarks(for: path) ?? []
         updateNowPlaying()
     }
 
     private func handleEOF() {
+        cancelResumePrompt()
         saveCurrentPlaybackState(markWatchedIfComplete: true)
         if mpv.repeatMode == .all, !activeQueue.isEmpty {
             playNext()
         }
+    }
+
+    private func prepareResumePrompt(for path: String, startFromBeginning: Bool) {
+        cancelResumePrompt()
+        guard !startFromBeginning,
+              !path.contains("://"),
+              let saved = database?.loadPlaybackState(for: path),
+              !saved.hasBeenWatched,
+              saved.lastPosition > 2.0,
+              (saved.duration <= 0 || saved.lastPosition < saved.duration - 2.0) else {
+            return
+        }
+        pendingResumePrompt = ResumePromptState(
+            mediaPath: path,
+            resumePosition: saved.lastPosition,
+            duration: saved.duration,
+            secondsRemaining: 5
+        )
+    }
+
+    private func startResumeCountdownIfNeeded(for path: String) {
+        guard let prompt = pendingResumePrompt,
+              prompt.mediaPath == path,
+              resumeCountdownTask == nil else { return }
+        let promptID = prompt.id
+        resumeCountdownTask = Task { @MainActor [weak self] in
+            for remaining in stride(from: 4, through: 0, by: -1) {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled,
+                      let self,
+                      self.pendingResumePrompt?.id == promptID else { return }
+                if remaining > 0 {
+                    self.pendingResumePrompt?.secondsRemaining = remaining
+                } else {
+                    self.resolveResumePrompt(continuePlayback: false)
+                }
+            }
+        }
+    }
+
+    private func cancelResumePrompt() {
+        resumeCountdownTask?.cancel()
+        resumeCountdownTask = nil
+        pendingResumePrompt = nil
+    }
+
+    public func resolveResumePrompt(continuePlayback: Bool) {
+        guard let prompt = pendingResumePrompt else { return }
+        cancelResumePrompt()
+        guard prompt.mediaPath == mpv.currentPath else { return }
+        if continuePlayback {
+            mpv.seek(to: prompt.resumePosition, exact: true)
+        } else {
+            mpv.seek(to: 0, exact: true)
+        }
+        mpv.setPaused(false)
     }
 
     public func reloadPersistenceLists() {
@@ -222,9 +289,9 @@ public final class AppState: ObservableObject {
             activeQueue = [item]
             activeQueueIndex = 0
         }
-        let saved = startFromBeginning ? nil : database?.loadPlaybackState(for: item.path)
-        let resume = (saved?.hasBeenWatched == false) ? (saved?.lastPosition ?? 0) : 0
-        mpv.load(path: item.path, title: item.title, resumeAt: resume)
+        prepareResumePrompt(for: item.path, startFromBeginning: startFromBeginning)
+        // Always start from 0:00 in the background while the Restart/Continue prompt is shown.
+        mpv.load(path: item.path, title: item.title, resumeAt: 0)
         isPlayerPresented = true
         NSDocumentController.shared.noteNewRecentDocumentURL(item.url)
     }
@@ -239,13 +306,15 @@ public final class AppState: ObservableObject {
             return
         }
         let title = url.deletingPathExtension().lastPathComponent
-        mpv.load(path: url.path, title: title)
+        prepareResumePrompt(for: url.path, startFromBeginning: false)
+        mpv.load(path: url.path, title: title, resumeAt: 0)
         isPlayerPresented = true
     }
 
     public func openStreamURL(_ urlString: String) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        cancelResumePrompt()
         mpv.load(path: trimmed, title: URL(string: trimmed)?.lastPathComponent ?? trimmed)
         isPlayerPresented = true
     }
@@ -274,7 +343,8 @@ public final class AppState: ObservableObject {
             activeQueueIndex = (activeQueueIndex + 1) % activeQueue.count
         }
         let next = activeQueue[activeQueueIndex]
-        mpv.load(path: next.path, title: next.title)
+        prepareResumePrompt(for: next.path, startFromBeginning: false)
+        mpv.load(path: next.path, title: next.title, resumeAt: 0)
         mpv.showOSD("Next: \(next.title)")
     }
 
@@ -297,7 +367,8 @@ public final class AppState: ObservableObject {
             activeQueueIndex = (activeQueueIndex - 1 + activeQueue.count) % activeQueue.count
         }
         let prev = activeQueue[activeQueueIndex]
-        mpv.load(path: prev.path, title: prev.title)
+        prepareResumePrompt(for: prev.path, startFromBeginning: false)
+        mpv.load(path: prev.path, title: prev.title, resumeAt: 0)
         mpv.showOSD("Previous: \(prev.title)")
     }
 
@@ -318,13 +389,16 @@ public final class AppState: ObservableObject {
         saveCurrentPlaybackState()
         activeQueue = episodes.map(\.item)
         activeQueueIndex = episodes.firstIndex(where: { $0.item.path == episode.item.path }) ?? 0
-        let saved = database?.loadPlaybackState(for: episode.item.path)
-        let resume = (saved?.hasBeenWatched == false) ? (saved?.lastPosition ?? 0) : 0
-        mpv.load(path: episode.item.path, title: episode.item.title, resumeAt: resume)
+        prepareResumePrompt(for: episode.item.path, startFromBeginning: false)
+        mpv.load(path: episode.item.path, title: episode.item.title, resumeAt: 0)
     }
 
     public func closePlayer() {
-        saveCurrentPlaybackState()
+        let preserveSavedPosition = pendingResumePrompt?.mediaPath == mpv.currentPath
+        cancelResumePrompt()
+        if !preserveSavedPosition {
+            saveCurrentPlaybackState()
+        }
         mpv.stop()
         ambientRenderer.clear()
         releaseSleepAssertion()
@@ -335,6 +409,9 @@ public final class AppState: ObservableObject {
 
     public func saveCurrentPlaybackState(markWatchedIfComplete: Bool = false) {
         guard !mpv.currentPath.isEmpty else { return }
+        if !markWatchedIfComplete && pendingResumePrompt?.mediaPath == mpv.currentPath {
+            return
+        }
         let dur = max(0, mpv.duration)
         let pos = max(0, mpv.position)
         let watched = markWatchedIfComplete || (dur > 30 && pos / dur >= 0.92)

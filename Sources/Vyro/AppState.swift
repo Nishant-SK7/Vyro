@@ -204,7 +204,8 @@ public final class AppState: ObservableObject {
                 if remaining > 0 {
                     self.pendingResumePrompt?.secondsRemaining = remaining
                 } else {
-                    self.resolveResumePrompt(continuePlayback: false)
+                    // Timeout: dismiss the prompt and let the video keep playing from where it is in the background.
+                    self.cancelResumePrompt()
                 }
             }
         }

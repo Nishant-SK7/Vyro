@@ -314,7 +314,7 @@ struct PlayerWindowView: View {
                 .allowsHitTesting(false)
             }
 
-            // 4b. Compact Restart / Continue prompt (video plays from start in background; auto-restarts at 0 after 5s)
+            // 4b. Compact Restart / Continue prompt (video plays from start in background; timeout dismisses without seeking)
             if let prompt = appState.pendingResumePrompt, prompt.mediaPath == mpv.currentPath {
                 VStack {
                     Spacer().frame(height: isFullscreen ? max(68, notchInset + 56) : 64)

@@ -16,9 +16,45 @@
 [![GitHub Stars](https://img.shields.io/github/stars/Nishant-SK7/Vyro?style=flat-square&color=FF8A3D)](https://github.com/Nishant-SK7/Vyro/stargazers)
 [![Issues](https://img.shields.io/github/issues/Nishant-SK7/Vyro?style=flat-square&color=2b2d42)](https://github.com/Nishant-SK7/Vyro/issues)
 
-[Download](#-download--install) • [Features](#-features) • [Shortcuts](#-keyboard-shortcuts) • [Build from Source](#-build-from-source) • [Report a Bug](https://github.com/Nishant-SK7/Vyro/issues/new) • [Request a Feature](https://github.com/Nishant-SK7/Vyro/issues/new)
+[Download](#-download--install) • [Screenshots](#-screenshots) • [Features](#-features) • [Shortcuts](#-keyboard-shortcuts) • [Build from Source](#-build-from-source) • [Report a Bug](https://github.com/Nishant-SK7/Vyro/issues/new) • [Request a Feature](https://github.com/Nishant-SK7/Vyro/issues/new)
 
 </div>
+
+---
+
+## 📸 Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/home.png" alt="Vyro Home Screen" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/series-detail.png" alt="Series Detail View with Cast & Episodes" width="100%" /><br/>
+      <sub><b>Series Detail</b> — Metadata, episodes &amp; cast portraits</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/library.png" alt="Vyro Library View" width="100%" /><br/>
+      <sub><b>Library</b> — Auto-grouped movies &amp; shows</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/player-osc.png" alt="Player with Liquid Glass Controls" width="100%" /><br/>
+      <sub><b>Player</b> — Liquid Glass floating controls</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/player-inspector.png" alt="Player Inspector and 10-Band Equalizer" width="100%" /><br/>
+      <sub><b>Inspector</b> — Audio tracks, 10-band EQ &amp; Ambient presets</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/ambient-mode.png" alt="Real-time Metal Ambient Mode" width="100%" /><br/>
+  <sub><b>Metal Ambient Mode</b> — Edge-sampled sRGB glow with automatic black-bar detection</sub>
+</p>
 
 ---
 

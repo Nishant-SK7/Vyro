@@ -113,7 +113,7 @@ final class WindowFrameAnimator: NSObject {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        window.setFrame(cur, display: false, animate: false)
+        window.setFrame(cur, display: true, animate: false)
         CATransaction.commit()
     }
 

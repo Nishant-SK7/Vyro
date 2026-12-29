@@ -349,7 +349,8 @@ public struct AmbientBackdropView: NSViewRepresentable {
         // expensive full-resolution Metal reallocations on every frame of resize/fullscreen animations.
         view.autoResizeDrawable = false
         view.drawableSize = CGSize(width: 640, height: 360)
-        view.layer?.contentsGravity = .resize
+        view.layer?.contentsGravity = .resizeAspectFill
+        view.layer?.masksToBounds = true
         view.layer?.isOpaque = true
         view.preferredFramesPerSecond = 30
         view.enableSetNeedsDisplay = true

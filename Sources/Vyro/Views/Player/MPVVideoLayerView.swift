@@ -30,6 +30,7 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
     )
     private var lastSampleTime: TimeInterval = 0
     private var didLogFirstDraw = false
+    private var lastDrawnBounds: CGSize = .zero
     private var isTornDown = false
     var isTransitioningFullScreen = false
     var isAnimatingFrame = false
@@ -43,6 +44,7 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
         // Preserve aspect ratio during live resize / minimize / maximize / fullscreen animations
         // so Core Animation never stretches the cached frame to all edges of the screen.
         self.contentsGravity = .resizeAspect
+        self.masksToBounds = true
         // Offload layer backing-store compositing asynchronously so video playback doesn't choke UI drags.
         self.drawsAsynchronously = true
         // Event-driven updates via mpv's callback prevent wasted redraws & lag while paused.
@@ -182,7 +184,9 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
         guard !isTornDown, let renderContext else { return false }
         let flags = mpv_render_context_update(renderContext)
         let needsFrame = (flags & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue)) != 0
-        if needsFrame || forceRedraw {
+        let boundsChanged = abs(bounds.width - lastDrawnBounds.width) > 0.5 ||
+                            abs(bounds.height - lastDrawnBounds.height) > 0.5
+        if needsFrame || boundsChanged || forceRedraw {
             return true
         }
         return false
@@ -254,6 +258,7 @@ private final class MPVOpenGLLayer: CAOpenGLLayer {
         }
 
         let wasSyncAmbient = forceSyncAmbient
+        lastDrawnBounds = bounds.size
         forceRedraw = false
         forceSyncAmbient = false
 

@@ -494,6 +494,8 @@ public final class MPVHostView: NSView {
         onMouseMoved?()
     }
 
+    public override var mouseDownCanMoveWindow: Bool { false }
+
     public override func mouseDown(with event: NSEvent) {
         onMouseMoved?()
         if event.clickCount == 2 {

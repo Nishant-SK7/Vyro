@@ -177,6 +177,7 @@ struct PlayerWindowView: View {
             if let window = playerWindow() {
                 window.collectionBehavior.remove(.fullScreenNone)
                 setTrafficLights(hidden: false, on: window)
+                VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: false)
             }
             NSApp.presentationOptions = []
             removeKeyboardMonitor()
@@ -840,7 +841,22 @@ struct PlayerWindowView: View {
 
     private func installMouseMonitor() {
         removeMouseMonitor()
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { event in
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseDown]) { event in
+            if event.type == .leftMouseDown {
+                if event.clickCount == 2,
+                   !isFullscreen,
+                   let window = event.window,
+                   window === playerWindow() {
+                    let p = event.locationInWindow
+                    if p.y >= window.frame.height - Self.titleBarHeight && p.x >= 76 {
+                        DispatchQueue.main.async {
+                            toggleWindowedFill()
+                        }
+                        return nil
+                    }
+                }
+                return event
+            }
             if event.window != nil {
                 revealControls()
             }
@@ -890,6 +906,7 @@ struct PlayerWindowView: View {
                 return
             }
             window.acceptsMouseMovedEvents = true
+            VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: self.isFullscreen)
             window.collectionBehavior.remove(.fullScreenPrimary)
             window.collectionBehavior.insert(.fullScreenNone)
             self.zoomInterceptor.attach(to: window) {
@@ -967,6 +984,12 @@ struct PlayerWindowView: View {
         window.collectionBehavior.remove(.fullScreenPrimary)
         window.collectionBehavior.insert(.fullScreenNone)
         setTrafficLights(hidden: true, on: window)
+        VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: true)
+        DispatchQueue.main.async {
+            if self.isFullscreen {
+                VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: true)
+            }
+        }
 
         // Pause redundant Ambient Metal & GL PBO readbacks while morphing so every vsync is pure glide.
         isAnimatingFullscreen = true
@@ -983,6 +1006,7 @@ struct PlayerWindowView: View {
             if NSApp.isActive && (!window.isVisible || !window.isKeyWindow) {
                 window.makeKeyAndOrderFront(nil)
             }
+            VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: true)
             self.ambientRefreshToken &+= 1
             self.revealControls()
             NSLog("Vyro/FS: entered animated fullscreen frame=%@ (saved=%@)",
@@ -1012,6 +1036,7 @@ struct PlayerWindowView: View {
             self.appState.ambientRenderer.isAnimatingResize = false
             NSApp.presentationOptions = []
             self.setTrafficLights(hidden: false, on: window)
+            VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: false)
             if NSApp.isActive && (!window.isVisible || !window.isKeyWindow) {
                 window.makeKeyAndOrderFront(nil)
             }
@@ -1122,31 +1147,27 @@ struct PlayerWindowView: View {
         }
 
         let visible = screen.visibleFrame
-        let maxW = visible.width * 0.86
-        let maxH = max(240, visible.height * 0.86 - Self.titleBarHeight)
+        let maxW = (visible.width * 0.94).rounded()
+        let maxH = max(240, (visible.height * 0.92 - Self.titleBarHeight).rounded())
 
+        // Always open as large as possible within the visible screen while matching
+        // the video's exact aspect ratio so no ambient/black bars appear initially.
         var targetW: CGFloat
         var targetH: CGFloat
         if aspect < 0.85 {
-            // Vertical video (e.g. 9:16): size by height first so it stays crisp and tall with no side bars.
-            targetH = min(maxH, mpv.videoHeight > 0 ? max(CGFloat(mpv.videoHeight), 640) : 760)
+            targetH = maxH
             targetW = targetH * aspect
-            if targetW < 360 {
-                targetW = 360
+            if targetW > maxW {
+                targetW = maxW
                 targetH = targetW / aspect
             }
         } else {
-            targetW = mpv.videoWidth > 0 ? max(CGFloat(mpv.videoWidth), 820) : 1024
-            targetH = targetW / aspect
-        }
-
-        if targetW > maxW {
             targetW = maxW
             targetH = targetW / aspect
-        }
-        if targetH > maxH {
-            targetH = maxH
-            targetW = targetH * aspect
+            if targetH > maxH {
+                targetH = maxH
+                targetW = targetH * aspect
+            }
         }
 
         let contentRect = NSRect(x: 0, y: 0, width: targetW.rounded(), height: (targetH + Self.titleBarHeight).rounded())
@@ -1279,11 +1300,11 @@ private struct DraggableOSCHost: View {
     }
 }
 
-/// Native titlebar drag strip so dragging anywhere on the top bar moves the window smoothly
-/// and double-clicking animates Fill cleanly via CADisplayLink (no NSMoveHelper crash).
+/// Handles double-click Fill on the player titlebar while letting AppKit's native
+/// `NSTitlebarContainerView` own window dragging across mixed-DPI monitors.
 private final class TitleBarDragNSView: NSView {
     var onDoubleClick: (() -> Void)?
-    override var mouseDownCanMoveWindow: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
 
     override func mouseDown(with event: NSEvent) {
         if event.clickCount == 2 {
@@ -1292,7 +1313,7 @@ private final class TitleBarDragNSView: NSView {
             }
             return
         }
-        window?.performDrag(with: event)
+        super.mouseDown(with: event)
     }
 }
 

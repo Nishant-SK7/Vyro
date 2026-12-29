@@ -224,7 +224,7 @@ struct MediaDetailView: View {
             .vyroGlass(glassSettings, cornerRadius: 17, tintOpacity: 0.45)
         }
         .padding(.horizontal, 24)
-        .padding(.top, 14)
+        .padding(.top, 40)
         .background {
             HomeTitleBarDragArea()
                 .padding(.top, -2)

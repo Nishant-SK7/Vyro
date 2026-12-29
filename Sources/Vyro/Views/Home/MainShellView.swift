@@ -45,7 +45,7 @@ struct MainShellView: View {
                             }
                         }
                         .padding(.horizontal, 28)
-                        .padding(.top, 54)
+                        .padding(.top, 82)
                         .padding(.bottom, 32)
                         .background(PillScrollerAttachment(insets: NSEdgeInsets(top: 12, left: 0, bottom: 14, right: 3)))
                     }
@@ -74,17 +74,15 @@ struct MainShellView: View {
             .clipped()
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .topLeading)
+        .ignoresSafeArea(.container, edges: .top)
         .clipped()
         .background(VyroTheme.canvas)
         .onAppear {
-            DispatchQueue.main.async {
+            let applyChrome = {
                 guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) ?? NSApp.keyWindow,
                       !window.styleMask.contains(.fullScreen),
                       let screen = window.screen ?? NSScreen.main else { return }
-                // Clear any aspect lock safely using resizeIncrements=(1,1).
-                // NEVER set contentAspectRatio = .zero (causes 0/0 NaN crash on macOS 27 Ctrl+Fn+F Fill!).
-                window.resizeIncrements = NSSize(width: 1, height: 1)
-                window.styleMask.insert(.resizable)
+                VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: false)
                 let visible = screen.visibleFrame
                 let w = min(1140, visible.width * 0.88)
                 let h = min(720, visible.height * 0.88)
@@ -99,6 +97,23 @@ struct MainShellView: View {
                     window.setFrame(NSRect(origin: origin, size: frameSize), display: true, animate: false)
                 }
                 window.makeFirstResponder(nil)
+            }
+            applyChrome()
+            DispatchQueue.main.async(execute: applyChrome)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                if let window = NSApp.windows.first(where: { $0.canBecomeMain }) ?? NSApp.keyWindow,
+                   !window.styleMask.contains(.fullScreen),
+                   !appState.isPlayerPresented {
+                    VyroWindowChrome.applyTransparentTitlebar(to: window, isFullscreen: false)
+                    let tbH = window.standardWindowButton(.closeButton)?.superview?.superview?.frame.height ?? 0
+                    let topHit = window.contentView?.superview?.hitTest(NSPoint(x: window.frame.width * 0.5, y: window.frame.height - 14))
+                    NSLog("Vyro/Win: home frame=%@ layout=%@ tbTransparent=%d tbH=%.0f topHit=%@",
+                          NSStringFromRect(window.frame),
+                          NSStringFromRect(window.contentLayoutRect),
+                          window.titlebarAppearsTransparent ? 1 : 0,
+                          tbH,
+                          topHit.map { String(describing: type(of: $0)) } ?? "nil")
+                }
             }
             installTitleBarDoubleClickMonitor()
             installDetailEscapeMonitor()
@@ -145,7 +160,7 @@ struct MainShellView: View {
 
     private var sidebar: some View {
         VStack(alignment: isSidebarCollapsed ? .center : .leading, spacing: 12) {
-            Spacer().frame(height: 28)
+            Spacer().frame(height: 40)
 
             // Sidebar collapse toggle (left-aligned when expanded, centered on the icon rail when collapsed)
             HStack {
@@ -267,33 +282,33 @@ struct MainShellView: View {
                             .buttonStyle(.plain)
                             .help(isSidebarCollapsed ? "Open URL…" : "")
 
-                            if #available(macOS 14.0, *) {
-                                SettingsLink {
-                                    HStack(spacing: isSidebarCollapsed ? 0 : 10) {
-                                        Image(systemName: "gearshape")
-                                            .font(.system(size: 13))
+                            Button {
+                                (NSApp.delegate as? VyroAppDelegate)?.openSettingsWindow()
+                            } label: {
+                                HStack(spacing: isSidebarCollapsed ? 0 : 10) {
+                                    Image(systemName: "gearshape")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(VyroTheme.textSecondary)
+                                        .frame(width: 20)
+                                    if !isSidebarCollapsed {
+                                        Text("Settings")
+                                            .font(.system(size: 13, weight: .medium))
                                             .foregroundStyle(VyroTheme.textSecondary)
-                                            .frame(width: 20)
-                                        if !isSidebarCollapsed {
-                                            Text("Settings")
-                                                .font(.system(size: 13, weight: .medium))
-                                                .foregroundStyle(VyroTheme.textSecondary)
-                                            Spacer()
-                                            Image(systemName: "chevron.right")
-                                                .font(.system(size: 10, weight: .semibold))
-                                                .foregroundStyle(VyroTheme.textTertiary)
-                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(VyroTheme.textTertiary)
                                     }
-                                    .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
-                                    .frame(maxWidth: isSidebarCollapsed ? 40 : .infinity, minHeight: 34)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(Color.white.opacity(0.06))
-                                    )
                                 }
-                                .buttonStyle(.plain)
-                                .help(isSidebarCollapsed ? "Settings" : "")
+                                .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
+                                .frame(maxWidth: isSidebarCollapsed ? 40 : .infinity, minHeight: 34)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(Color.white.opacity(0.06))
+                                )
                             }
+                            .buttonStyle(.plain)
+                            .help(isSidebarCollapsed ? "Settings" : "")
                         }
                         .padding(.horizontal, isSidebarCollapsed ? 0 : 12)
                         .padding(.bottom, 16)
@@ -314,11 +329,6 @@ struct MainShellView: View {
         }
         .overlay(alignment: .trailing) {
             Rectangle().fill(Color.white.opacity(0.07)).frame(width: 1)
-        }
-        .overlay(alignment: .top) {
-            HomeTitleBarDragArea()
-                .frame(height: 36)
-                .padding(.leading, 72)
         }
     }
 
@@ -409,7 +419,7 @@ struct MainShellView: View {
             .vyroGlass(glassSettings, cornerRadius: 18, tintOpacity: 0.35)
         }
         .padding(.horizontal, 28)
-        .padding(.top, 14)
+        .padding(.top, 40)
         .background {
             HomeTitleBarDragArea()
                 .padding(.top, -2)
@@ -523,11 +533,10 @@ struct MainShellView: View {
     }
 }
 
-/// Native titlebar drag strip for the Home shell.
-/// Double-click Fill is handled by `installTitleBarDoubleClickMonitor()` so NSTitlebarContainerView
-/// under `.hiddenTitleBar` can never swallow double-clicks.
+/// Transparent spacer backing the toolbar area; native `.windowStyle(.titleBar)` owns
+/// cross-monitor dragging directly via AppKit's NSTitlebarContainerView (matches Finder/Helium).
 final class HomeTitleBarDragNSView: NSView {
-    override var mouseDownCanMoveWindow: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
 }
 
 struct HomeTitleBarDragArea: NSViewRepresentable {

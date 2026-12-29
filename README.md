@@ -6,14 +6,14 @@
 
 **A native macOS video player powered by `libmpv` — with Liquid Glass UI, real-time Metal Ambient Mode, offline-first metadata, and zero Homebrew required.**
 
-[![Download for macOS (Apple Silicon)](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon%20(.dmg)-FF8A3D?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Nishant-SK7/Vyro/releases/latest/download/Vyro-arm64.dmg)
+[![Download for macOS (Apple Silicon)](https://img.shields.io/badge/Download-macOS%20Apple%20Silicon%20(.dmg)-1A85FF?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Nishant-SK7/Vyro/releases/latest/download/Vyro-arm64.dmg)
 [![Latest Release](https://img.shields.io/github/v/release/Nishant-SK7/Vyro?style=for-the-badge&color=2b2d42&label=Release)](https://github.com/Nishant-SK7/Vyro/releases/latest)
 [![Total Downloads](https://img.shields.io/github/downloads/Nishant-SK7/Vyro/total?style=for-the-badge&color=2b2d42&label=Downloads)](https://github.com/Nishant-SK7/Vyro/releases)
 
 [![macOS 14+](https://img.shields.io/badge/macOS-14.0%2B-111111?style=flat-square&logo=apple&logoColor=white)](https://github.com/Nishant-SK7/Vyro/releases/latest)
 [![Apple Silicon](https://img.shields.io/badge/Arch-arm64-111111?style=flat-square)](https://github.com/Nishant-SK7/Vyro/releases/latest)
 [![Swift](https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white)](Package.swift)
-[![GitHub Stars](https://img.shields.io/github/stars/Nishant-SK7/Vyro?style=flat-square&color=FF8A3D)](https://github.com/Nishant-SK7/Vyro/stargazers)
+[![GitHub Stars](https://img.shields.io/github/stars/Nishant-SK7/Vyro?style=flat-square&color=1A85FF)](https://github.com/Nishant-SK7/Vyro/stargazers)
 [![Issues](https://img.shields.io/github/issues/Nishant-SK7/Vyro?style=flat-square&color=2b2d42)](https://github.com/Nishant-SK7/Vyro/issues)
 
 [Download](#-download--install) • [Screenshots](#-screenshots) • [Features](#-features) • [Shortcuts](#-keyboard-shortcuts) • [Build from Source](#-build-from-source) • [Report a Bug](https://github.com/Nishant-SK7/Vyro/issues/new) • [Request a Feature](https://github.com/Nishant-SK7/Vyro/issues/new)
@@ -63,7 +63,7 @@
 - **Native `libmpv` Playback** — Plays virtually any video/audio format (MKV, MP4, WebM, MOV, AVI, HLS, RTSP, RTMP, SMB, WebDAV) with hardware-accelerated decoding, Anime4K GLSL shaders, A-B looping, snapshots, and playback recording.
 - **Liquid Glass Floating Controls** — Translucent, draggable pill OSC and Settings popover (`⌘S`), anchored above the gear icon, with auto-hide even while paused and a series-only episode queue popover.
 - **Real-Time Metal Ambient Mode** — Samples frame edges in `sRGB` with automatic baked-in cinema-bar detection and instant scene-cut response across 5 presets (`Off`, `Subtle`, `Balanced`, `Vivid`, `Max`).
-- **Infuse-Style Offline-First Library** — Scans only folders you explicitly grant read-only access to; silently fetches high-res movie posters, ratings, synopses, episode grouping, and cast portraits in the background, then caches everything locally in SQLite so no internet is needed afterward.
+- **Offline-First Metadata Library** — Scans only folders you explicitly grant read-only access to; silently fetches high-res movie posters, ratings, synopses, episode grouping, and cast portraits in the background, then caches everything locally in SQLite so no internet is needed afterward.
 - **Smart Restart / Continue Prompt** — Resumable videos start playing from `0:00` in the background with a compact glass card offering **Continue** or **Restart** with a live 5-second reverse countdown (auto-restarts at `0:00` if untouched).
 - **VLC-Style Shortcuts + Hold Space `2×`** — Full macOS VLC shortcut suite, plus tap `Space` for Play/Pause and hold `Space` for temporary `2×` playback speed.
 - **Timeline Hover Preview** — Instant VideoToolbox-accelerated storyboard scrubbing thumbnails cached per file.

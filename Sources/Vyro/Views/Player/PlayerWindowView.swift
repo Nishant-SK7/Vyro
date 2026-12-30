@@ -216,11 +216,28 @@ struct PlayerWindowView: View {
         }
     }
 
+    private var fullscreenNotchInset: CGFloat {
+        isFullscreen ? (playerWindow()?.screen?.safeAreaInsets.top ?? 0) : 0
+    }
+
     private var videoPlayerArea: some View {
         GeometryReader { geo in
             let isCompact = geo.size.width < 620
-            let notchInset: CGFloat = isFullscreen ? (playerWindow()?.screen?.safeAreaInsets.top ?? 0) : 0
+            let notchInset = fullscreenNotchInset
             ZStack {
+                // Keep the MacBook notch strip pure black in fullscreen (like Infuse) so ambient
+                // glow never wraps around the notch while the menu bar still auto-hides until hover.
+                if notchInset > 0 {
+                    VStack(spacing: 0) {
+                        Color.black
+                            .frame(height: notchInset)
+                        Spacer(minLength: 0)
+                    }
+                    .ignoresSafeArea(.container, edges: .top)
+                    .allowsHitTesting(false)
+                    .zIndex(40)
+                }
+
                 // Floating top overlay controls on the video (filename only in fullscreen; windowed shows it in the titlebar)
                 if showControls {
                     VStack {
@@ -524,31 +541,34 @@ struct PlayerWindowView: View {
             ZStack {
                 Color.black
 
-                AmbientBackdropView(
-                    renderer: appState.ambientRenderer,
-                    parameters: ambientSettings.effectiveParameters,
-                    isEnabled: ambientSettings.isActive(isFullscreen: isFullscreen),
-                    isAnimatingResize: isAnimatingFullscreen
-                )
-                .allowsHitTesting(false)
+                Group {
+                    AmbientBackdropView(
+                        renderer: appState.ambientRenderer,
+                        parameters: ambientSettings.effectiveParameters,
+                        isEnabled: ambientSettings.isActive(isFullscreen: isFullscreen),
+                        isAnimatingResize: isAnimatingFullscreen
+                    )
+                    .allowsHitTesting(false)
 
-                MPVVideoLayerView(
-                    engine: mpv,
-                    ambientRenderer: appState.ambientRenderer,
-                    isTransitioningFullScreen: false,
-                    isAnimatingFrame: isAnimatingFullscreen,
-                    isAmbientEnabled: ambientSettings.isActive(isFullscreen: isFullscreen),
-                    refreshToken: ambientRefreshToken,
-                    onDropURL: { url in
-                        appState.openExternalFile(url: url, grantSingleFile: true)
-                    },
-                    onMouseMoved: {
-                        revealControls()
-                    },
-                    onDoubleClick: {
-                        toggleFullscreen()
-                    }
-                )
+                    MPVVideoLayerView(
+                        engine: mpv,
+                        ambientRenderer: appState.ambientRenderer,
+                        isTransitioningFullScreen: false,
+                        isAnimatingFrame: isAnimatingFullscreen,
+                        isAmbientEnabled: ambientSettings.isActive(isFullscreen: isFullscreen),
+                        refreshToken: ambientRefreshToken,
+                        onDropURL: { url in
+                            appState.openExternalFile(url: url, grantSingleFile: true)
+                        },
+                        onMouseMoved: {
+                            revealControls()
+                        },
+                        onDoubleClick: {
+                            toggleFullscreen()
+                        }
+                    )
+                }
+                .padding(.top, fullscreenNotchInset)
             }
             .ignoresSafeArea(.container, edges: isFullscreen ? .all : [.bottom, .horizontal])
         }

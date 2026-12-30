@@ -359,9 +359,7 @@ private struct OSCIconButton: View {
                         .font(.system(size: size, weight: .semibold))
                         .foregroundStyle(tint)
                         .contentTransition(.identity)
-                        .transaction { txn in
-                            txn.animation = nil
-                        }
+                        .animation(nil, value: symbol)
                 }
             }
             .frame(width: width, height: height)

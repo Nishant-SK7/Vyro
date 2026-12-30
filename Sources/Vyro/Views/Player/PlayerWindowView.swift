@@ -100,7 +100,6 @@ struct PlayerWindowView: View {
         }
         .background(Color.black)
         .ignoresSafeArea(.container, edges: .top)
-        .animation(glassSettings.animation(VyroTheme.standardSpring), value: showControls)
         .animation(glassSettings.animation(VyroTheme.snappySpring), value: showInspector)
         .animation(glassSettings.animation(VyroTheme.snappySpring), value: showQueue)
         .animation(glassSettings.animation(VyroTheme.gentleFade), value: mpv.osdMessage)
@@ -238,82 +237,84 @@ struct PlayerWindowView: View {
                     .zIndex(40)
                 }
 
-                // Floating top overlay controls on the video (filename only in fullscreen; windowed shows it in the titlebar)
-                if showControls {
-                    VStack {
-                        HStack(spacing: isCompact ? 8 : 12) {
-                            Button {
-                                appState.closePlayer()
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "chevron.left")
-                                    if !isCompact {
-                                        Text("Home")
-                                    }
+                // Floating top overlay controls on the video (kept mounted with compositingGroup so
+                // every button and the glass pill fade/slide together in one single smooth pass)
+                VStack {
+                    HStack(spacing: isCompact ? 8 : 12) {
+                        Button {
+                            appState.closePlayer()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "chevron.left")
+                                if !isCompact {
+                                    Text("Home")
                                 }
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, isCompact ? 10 : 12)
-                                .padding(.vertical, 7)
-                                .contentShape(Rectangle())
-                                .vyroGlass(glassSettings, cornerRadius: 16, tintOpacity: 0.35)
                             }
-                            .buttonStyle(.plain)
-                            .fixedSize()
-
-                            if isFullscreen {
-                                Text(displayFilename)
-                                    .font(.system(size: isCompact ? 12.5 : 14, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .layoutPriority(-1)
-                                    .shadow(color: .black.opacity(0.65), radius: 6)
-                            }
-
-                            Spacer(minLength: 4)
-
-                            Menu {
-                                ForEach(AmbientMode.allCases) { mode in
-                                    Button {
-                                        ambientSettings.useCustom = false
-                                        ambientSettings.mode = mode
-                                    } label: {
-                                        HStack {
-                                            Text(mode.rawValue)
-                                            if ambientSettings.mode == mode {
-                                                Image(systemName: "checkmark")
-                                            }
-                                        }
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "sparkles")
-                                    if !isCompact {
-                                        Text(ambientSettings.mode.rawValue)
-                                    }
-                                }
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(ambientSettings.mode == .off ? .white.opacity(0.8) : VyroTheme.accent)
-                            }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.visible)
-                            .fixedSize()
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
                             .padding(.horizontal, isCompact ? 10 : 12)
                             .padding(.vertical, 7)
                             .contentShape(Rectangle())
                             .vyroGlass(glassSettings, cornerRadius: 16, tintOpacity: 0.35)
                         }
-                        .padding(.horizontal, isCompact ? 12 : 24)
-                        .padding(.top, isFullscreen ? max(20, notchInset + 8) : 14)
+                        .buttonStyle(.plain)
+                        .fixedSize()
 
-                        Spacer()
+                        if isFullscreen {
+                            Text(displayFilename)
+                                .font(.system(size: isCompact ? 12.5 : 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .layoutPriority(-1)
+                                .shadow(color: .black.opacity(0.65), radius: 6)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Menu {
+                            ForEach(AmbientMode.allCases) { mode in
+                                Button {
+                                    ambientSettings.useCustom = false
+                                    ambientSettings.mode = mode
+                                } label: {
+                                    HStack {
+                                        Text(mode.rawValue)
+                                        if ambientSettings.mode == mode {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "sparkles")
+                                if !isCompact {
+                                    Text(ambientSettings.mode.rawValue)
+                                }
+                            }
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(ambientSettings.mode == .off ? .white.opacity(0.8) : VyroTheme.accent)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.visible)
+                        .fixedSize()
+                        .padding(.horizontal, isCompact ? 10 : 12)
+                        .padding(.vertical, 7)
+                        .contentShape(Rectangle())
+                        .vyroGlass(glassSettings, cornerRadius: 16, tintOpacity: 0.35)
                     }
-                    .frame(width: geo.size.width)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(10)
+                    .padding(.horizontal, isCompact ? 12 : 24)
+                    .padding(.top, isFullscreen ? max(20, notchInset + 8) : 14)
+
+                    Spacer()
                 }
+                .frame(width: geo.size.width)
+                .compositingGroup()
+                .opacity(showControls ? 1 : 0)
+                .offset(y: showControls ? 0 : -10)
+                .allowsHitTesting(showControls)
+                .zIndex(10)
 
             // 4. Center OSD toast (Speed, Delay, Snapshot, Bookmark, Loop)
             if let message = mpv.osdMessage {
@@ -500,27 +501,29 @@ struct PlayerWindowView: View {
                 .zIndex(21)
             }
 
-            // 7. Bottom Floating DRAGGABLE Liquid Glass Pill OSC matching reference screenshot
-            if showControls {
-                VStack {
-                    Spacer()
-                    DraggableOSCHost(
-                        showInspector: $showInspector,
-                        showQueue: $showQueue,
-                        isFullscreen: isFullscreen,
-                        availableWidth: geo.size.width,
-                        hasSeriesQueue: appState.activeSeriesQueue != nil,
-                        resetKey: mpv.currentPath,
-                        onToggleFullscreen: toggleFullscreen,
-                        onToggleMiniPlayer: toggleMiniPlayer
-                    )
-                    .padding(.horizontal, isCompact ? 10 : 28)
-                    .padding(.bottom, isCompact ? 14 : 26)
-                }
-                .frame(width: geo.size.width)
-                .zIndex(25)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+            // 7. Bottom Floating DRAGGABLE Liquid Glass Pill OSC (kept mounted + compositingGroup
+            // so Play/Pause, Fullscreen, and every control fade/slide in exact lockstep)
+            VStack {
+                Spacer()
+                DraggableOSCHost(
+                    showInspector: $showInspector,
+                    showQueue: $showQueue,
+                    isFullscreen: isFullscreen,
+                    availableWidth: geo.size.width,
+                    hasSeriesQueue: appState.activeSeriesQueue != nil,
+                    resetKey: mpv.currentPath,
+                    onToggleFullscreen: toggleFullscreen,
+                    onToggleMiniPlayer: toggleMiniPlayer
+                )
+                .padding(.horizontal, isCompact ? 10 : 28)
+                .padding(.bottom, isCompact ? 14 : 26)
             }
+            .frame(width: geo.size.width)
+            .compositingGroup()
+            .opacity(showControls ? 1 : 0)
+            .offset(y: showControls ? 0 : 12)
+            .allowsHitTesting(showControls)
+            .zIndex(25)
             }
             .coordinateSpace(name: "vyro.player.area")
             .onPreferenceChange(OSCGearMidXKey.self) { value in
@@ -593,6 +596,12 @@ struct PlayerWindowView: View {
     private func installKeyboardMonitor() {
         removeKeyboardMonitor()
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // Never hijack shortcuts while Settings or a sheet is focused (prevents F from
+            // hiding traffic lights or fullscreening the Settings window!).
+            if let win = event.window,
+               win.isSheet || win.identifier?.rawValue == "com_apple_SwiftUI_Settings_window" {
+                return event
+            }
             // Ignore when user is typing inside a text field or editor.
             if let responder = NSApp.keyWindow?.firstResponder,
                responder is NSTextView || responder is NSTextField {
@@ -965,14 +974,18 @@ struct PlayerWindowView: View {
         }
         revealController.lastRevealTime = now
         if !showControls {
-            showControls = true
+            withAnimation(glassSettings.animation(.easeOut(duration: 0.22))) {
+                showControls = true
+            }
         }
         NSCursor.unhide()
         revealController.hideWorkItem?.cancel()
         guard !showInspector && !showQueue else { return }
         let work = DispatchWorkItem {
             if !showInspector && !showQueue {
-                showControls = false
+                withAnimation(glassSettings.animation(.easeInOut(duration: 0.45))) {
+                    showControls = false
+                }
                 if NSApp.isActive {
                     NSCursor.setHiddenUntilMouseMoves(true)
                 }
@@ -1006,7 +1019,12 @@ struct PlayerWindowView: View {
     }
 
     private func playerWindow() -> NSWindow? {
-        NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) ?? NSApp.windows.first(where: { $0.canBecomeMain })
+        if let main = (NSApp.delegate as? VyroAppDelegate)?.mainWindow {
+            return main
+        }
+        return NSApp.windows.first(where: {
+            $0.canBecomeMain && $0.identifier?.rawValue != "com_apple_SwiftUI_Settings_window"
+        })
     }
 
     private func setTrafficLights(hidden: Bool, on window: NSWindow) {
@@ -1021,8 +1039,8 @@ struct PlayerWindowView: View {
         let fh = window.frame.height
         let sw = screen.frame.width
         let sh = screen.frame.height
-        let vsh = screen.visibleFrame.height
-        return fw >= sw - 8 && (fh >= sh - 8 || fh >= vsh - 8)
+        // Only treat full screen.frame coverage as fullscreen (not visibleFrame Fill mode).
+        return fw >= sw - 8 && fh >= sh - 4
     }
 
     private func toggleFullscreen() {
